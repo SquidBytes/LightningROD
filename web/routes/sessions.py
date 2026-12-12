@@ -894,6 +894,10 @@ async def update_session(
         loc_result = await db.execute(select(EVLocationLookup).where(EVLocationLookup.id == session.location_id))
         location_obj = loc_result.scalar_one_or_none()
 
+    # The name box still holds the old text when a location is picked from the list.
+    if location_id and location_obj:
+        session.location_name = location_obj.location_name
+
     est_rate = None
     if location_obj and location_obj.cost_per_kwh:
         est_rate = location_obj.cost_per_kwh
