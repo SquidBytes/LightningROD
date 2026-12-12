@@ -65,8 +65,8 @@
                           aria-label="{{ tooltips.home_total_sessions }}">ⓘ</span>
                 </p>
                 <p class="text-2xl font-bold mt-1">{{ summary.total_sessions }}</p>
-                {% if summary.avg_cost_per_session is not none %}
-                <p class="text-xs text-base-content/40 mt-1">avg ${{ "%.2f"|format(summary.avg_cost_per_session) }} / session</p>
+                {% if cost.cost_per_session is not none %}
+                <p class="text-xs text-base-content/40 mt-1">avg ${{ "%.2f"|format(cost.cost_per_session) }} / session</p>
                 {% endif %}
             </div>
         </div>
@@ -101,9 +101,12 @@
                           data-tip="{{ tooltips.home_total_cost }}"
                           aria-label="{{ tooltips.home_total_cost }}">ⓘ</span>
                 </p>
-                <p class="text-2xl font-bold mt-1">${{ "%.2f"|format(summary.total_cost) }}</p>
-                {% if summary.avg_kwh_per_session is not none and summary.total_kwh > 0 %}
-                <p class="text-xs text-base-content/40 mt-1">avg ${{ "%.3f"|format(summary.total_cost|float / summary.total_kwh) }} / kWh</p>
+                <p class="text-2xl font-bold mt-1">${{ "%.2f"|format(cost.total_paid_actual) }}</p>
+                {% if cost.cost_per_kwh is not none %}
+                <p class="text-xs text-base-content/40 mt-1">avg ${{ "%.3f"|format(cost.cost_per_kwh) }} / kWh</p>
+                {% endif %}
+                {% if cost.total_fees_paid > 0 %}
+                <p class="text-xs text-base-content/40">includes ${{ "%.2f"|format(cost.total_fees_paid) }} in subscriptions</p>
                 {% endif %}
             </div>
         </div>
