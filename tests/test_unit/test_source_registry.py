@@ -76,8 +76,6 @@ def test_ha_fordpass_config_validates():
     )
     assert cfg.ha_url == "http://homeassistant.local:8123"  # trailing slash stripped
     assert cfg.ha_token == "secret"
-    assert cfg.ha_unit_system == "auto"
-    assert cfg.ha_auto_connect is True
 
 
 def test_ha_fordpass_config_rejects_empty():
@@ -87,11 +85,9 @@ def test_ha_fordpass_config_rejects_empty():
         HAFordpassConfig.model_validate({"ha_url": "http://x", "ha_token": ""})
 
 
-def test_ha_fordpass_config_has_no_vin_override():
-    """The device id comes from the entity id, never from a setting."""
-    assert set(HAFordpassConfig.model_fields) == {
-        "ha_url", "ha_token", "ha_unit_system", "ha_auto_connect",
-    }
+def test_ha_fordpass_config_is_only_how_to_reach_home_assistant():
+    """The device id comes from the entity id and the units from Home Assistant, never a setting."""
+    assert set(HAFordpassConfig.model_fields) == {"ha_url", "ha_token"}
 
 
 def test_ha_fordpass_config_round_trip():
@@ -99,8 +95,10 @@ def test_ha_fordpass_config_round_trip():
         {
             "ha_url": "http://x",
             "ha_token": "t",
+            # Keys an older version stored are ignored.
             "ha_unit_system": "metric",
             "ha_auto_connect": False,
+            "ha_vin_override": "x",
         }
     )
     assert HAFordpassConfig.model_validate(cfg.model_dump()) == cfg

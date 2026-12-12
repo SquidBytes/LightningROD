@@ -1537,10 +1537,6 @@ async def save_data_source(
         ):
             form["ha_token"] = existing.ha_token
 
-    # Boolean coercion for HTML checkbox: unchecked → absent from form,
-    # checked → "true" or "on" (browser-dependent).
-    form["ha_auto_connect"] = form.get("ha_auto_connect", "") in ("true", "on", "1")
-
     # Pull the gas-sensor entity-id fields off the form before HAFordpassConfig
     # validation — they belong to ha_gas_price's config schema (today stored in
     # app_settings) and would fail HAFordpassConfig validation if left in.

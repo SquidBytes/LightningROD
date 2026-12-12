@@ -134,8 +134,9 @@ class RawEventArchive(RetentionPruner):
 
     @property
     def health(self) -> dict[str, Any]:
-        """Copy of the write counters, for the connection status panel."""
-        return dict(self._health)
+        """Write counters for the status panel; `enabled` is None until the settings are read."""
+        enabled = self._settings["enabled"] if self._settings is not None else None
+        return {**self._health, "enabled": enabled}
 
     async def store(
         self,

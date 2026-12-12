@@ -62,7 +62,8 @@ async def test_get_data_sources_tab_renders_one_card(client, db_session):
     assert response.status_code == 200
     body = response.text
     assert "Home Assistant" in body
-    assert ">FordPass<" in body
+    # Settings that did nothing are gone from the form.
+    assert "ha_unit_system" not in body and "ha_auto_connect" not in body
     assert ">Gas Price Sensors<" in body
     assert "http://homeassistant.local:8123" in body
     # Masked token: last 8 chars visible, prior chars asterisks
@@ -167,8 +168,8 @@ async def test_post_data_source_saves_real_token(client, db_session):
     await db_session.refresh(row)
     assert _stored_token(row) == "newrealtoken9999"
     assert row.config_json["ha_url"] == "http://homeassistant.local:8123"
-    assert row.config_json["ha_unit_system"] == "metric"
-    assert row.config_json["ha_auto_connect"] is True
+    # A stale form's extra fields are not stored.
+    assert "ha_unit_system" not in row.config_json
 
 
 async def test_post_data_source_masked_token_preserves_existing(client, db_session):
