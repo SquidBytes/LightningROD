@@ -2,13 +2,13 @@
      Required context variables: page, total_pages, per_page
      Depends on: #filter-form (with #page_input and #per_page_input hidden inputs)
 -->
-<div class="flex items-center justify-between mt-4 px-1">
+<div class="flex flex-wrap items-center justify-between gap-3 mt-4 px-1">
     <!-- Page info -->
     <div class="text-base text-base-content/60">
         Page {{ page }} of {{ total_pages }}
     </div>
 
-    <div class="flex items-center gap-4">
+    <div class="flex flex-wrap items-center gap-x-4 gap-y-3">
         <!-- Items per page dropdown -->
         <div class="flex items-center gap-2">
             <span class="text-base text-base-content/60">Show</span>
@@ -19,7 +19,7 @@
                 <option value="50" {% if per_page == 50 %}selected{% endif %}>50</option>
                 <option value="100" {% if per_page == 100 %}selected{% endif %}>100</option>
             </select>
-            <span class="text-base text-base-content/60">per page</span>
+            <span class="text-base text-base-content/60 whitespace-nowrap">per page</span>
         </div>
 
         <!-- Page navigation -->
