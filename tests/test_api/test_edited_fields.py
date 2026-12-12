@@ -134,6 +134,33 @@ async def test_saving_one_field_in_the_session_form_marks_that_field_only(
     assert await _edited(db_session, session.id) == [column]
 
 
+@pytest.mark.parametrize(
+    ("form_field", "shown", "typed", "column"),
+    [
+        ("end_soc", "81", "80", "end_soc"),
+        ("energy_kwh", "42.34", "42.33", "energy_kwh"),
+        ("charge_duration_minutes", "59", "60", "charge_duration_seconds"),
+    ],
+)
+async def test_an_edit_smaller_than_the_form_rounding_is_still_marked(
+    client, db_session, form_field, shown, typed, column
+):
+    session = await _ingested_session(db_session, charge_duration_seconds=3590.0)
+    form = await _prefilled_form(client, session.id)
+    assert form[form_field] == shown
+
+    unchanged = await client.put(f"/charging/sessions/{session.id}", data=form)
+    assert unchanged.status_code == 200
+    assert await _edited(db_session, session.id) == []
+
+    response = await client.put(
+        f"/charging/sessions/{session.id}", data={**form, form_field: typed}
+    )
+
+    assert response.status_code == 200
+    assert await _edited(db_session, session.id) == [column]
+
+
 async def test_picking_a_location_marks_the_location_and_not_what_follows_from_it(
     client, db_session
 ):
@@ -228,3 +255,35 @@ async def test_an_imported_row_has_every_imported_field_marked(client, db_sessio
         "charge_type", "cost", "energy_kwh", "is_free",
         "location_name", "location_type", "session_start_utc",
     ]
+
+
+async def test_an_import_does_not_mark_the_location_the_app_resolved(client, db_session):
+    vehicle = await VehicleFactory.create(db_session)
+    await db_session.commit()
+    row = {
+        "_row_index": 0,
+        "_status": "new",
+        "session_id": "00000000-0000-4000-8000-0000000000e2",
+        "session_start_utc": "2026-08-25T20:00:00+00:00",
+        "energy_kwh": 12.0,
+        "address": "1 Example Street",
+        "evse_source": "manual",
+        "source_system": "csv_import",
+        "is_complete": True,
+    }
+
+    response = await client.post(
+        "/settings/import/execute",
+        data={
+            "import_data": json.dumps([row]),
+            "selected_rows": "0",
+            "import_vehicle_id": str(vehicle.id),
+        },
+    )
+
+    assert response.status_code == 200
+    imported = await db_session.scalar(
+        select(EVChargingSession).where(EVChargingSession.source_system == "csv_import")
+    )
+    assert imported.location_id is not None
+    assert imported.edited_fields == ["address", "energy_kwh", "session_start_utc"]

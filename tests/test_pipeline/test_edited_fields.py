@@ -22,6 +22,7 @@ from web.services.pipeline.trips import (
     enrich_newest_trip,
     upsert_trip,
 )
+from web.util.timestamps import utc
 
 pytestmark = pytest.mark.db
 
@@ -96,6 +97,17 @@ async def test_a_trip_record_leaves_an_edited_field_alone_and_merges_the_others(
 
     trip = await _the_trip(db_session)
     assert (trip.energy_consumed, trip.duration) == (6.0, 1790.0)
+
+
+async def test_a_trip_record_does_not_recompute_an_edited_start(db_session):
+    await upsert_trip(db_session, _trip())
+    earlier = START - timedelta(minutes=5)
+    await _user_sets(db_session, await _the_trip(db_session), start_time=earlier)
+
+    await apply_trip_record(db_session, _trip("ha_fordpass", uuid.uuid4(), duration=1790.0))
+
+    trip = await _the_trip(db_session)
+    assert (utc(trip.start_time), trip.duration) == (earlier, 1790.0)
 
 
 async def test_a_status_reading_leaves_an_edited_score_alone_and_refreshes_the_others(db_session):

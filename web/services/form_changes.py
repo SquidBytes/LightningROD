@@ -1,7 +1,8 @@
 """Which stored fields a submitted edit form changed.
 
 A form shows a stored value rounded, so it sends back a value that differs
-from the stored one although the user never touched it.
+from the stored one although the user never touched it. A field the form
+shows cut instead (whole minutes) says so in its `Shown` conversion.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ Shown = Mapping[str, tuple[str, Callable[[float], float | None]]]
 
 
 def _shows_as(stored: float | None, submitted: str) -> bool:
-    """Whether `submitted` is `stored` at the decimals the form sent, rounded or cut."""
+    """Whether `submitted` is `stored` rounded to the decimals the form sent."""
     if stored is None:
         return False
     try:
@@ -25,8 +26,7 @@ def _shows_as(stored: float | None, submitted: str) -> bool:
     except ValueError:
         return False
     places = len(submitted.partition(".")[2])
-    cut = int(stored * 10**places) / 10**places
-    return number in (float(f"{stored:.{places}f}"), cut)
+    return number == float(f"{stored:.{places}f}")
 
 
 def changed_fields(

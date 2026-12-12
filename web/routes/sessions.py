@@ -63,10 +63,10 @@ USER_EDITABLE = (
     "charging_status", "network_id", "is_free", "evse_voltage", "evse_amperage", "evse_kw",
     "evse_energy_kwh", "evse_max_power_kw", "charger_rated_kw", "stall_id", "device_id",
 )
-# Durations are stored in seconds and edited in minutes.
+# Durations are stored in seconds and edited in whole minutes, cut not rounded.
 SHOWN_IN_MINUTES = {
-    "charge_duration_seconds": ("charge_duration_minutes", lambda seconds: seconds / 60),
-    "plugged_in_duration_seconds": ("plugged_in_duration_minutes", lambda seconds: seconds / 60),
+    "charge_duration_seconds": ("charge_duration_minutes", lambda seconds: seconds // 60),
+    "plugged_in_duration_seconds": ("plugged_in_duration_minutes", lambda seconds: seconds // 60),
 }
 
 
