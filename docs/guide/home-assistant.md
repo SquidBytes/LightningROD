@@ -31,8 +31,6 @@ Go to **Settings > Home Assistant** to configure the connection.
 |-------|-------------|
 | HA URL | Full URL to your Home Assistant instance (e.g., `http://homeassistant.local:8123`) |
 | Access Token | Long-lived access token (displayed masked after saving) |
-| Unit System | Auto-detect (default), Metric, or Imperial |
-| Auto-connect | Connect automatically when the app starts (default: on) |
 
 After saving, LightningROD connects to Home Assistant, authenticates, and starts receiving events.
 
@@ -42,7 +40,11 @@ LightningROD automatically detects your vehicle's VIN by looking for FordPass en
 
 ### Unit System
 
-LightningROD checks Home Assistant to see whether your instance uses metric or imperial units. Values are stored in metric and converted back for display. You can override the detected unit system if needed.
+LightningROD reads Home Assistant's own unit setting; there is nothing to configure. Values are stored in metric and converted back for display.
+
+### Event archive
+
+Trips are worked out from the archived Metrics events, so the event archive must stay on (it is on by default). The status card shows a warning when it is off.
 
 ## Connection Status
 

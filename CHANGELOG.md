@@ -11,6 +11,7 @@ For feature documentation, see the docs site at
 
 - Home Assistant now records about 20 more readings it already receives, such as ignition, gear, tire pressure, 12 V battery, motor volts and amps, and outside temperature
 - Trips from Home Assistant now pick up Ford's speed, acceleration and deceleration coaching scores
+- The Home Assistant status card warns when the event archive is off, because trips are not recorded without it
 - Added `LR_LOG_LEVEL` to control log verbosity; logs now carry timestamps and one line per Home Assistant event
 
 ### Changed
@@ -40,7 +41,7 @@ For feature documentation, see the docs site at
 
 ### Removed
 
-- Removed the Home Assistant "VIN Override" setting, which never had any effect
+- Removed the Home Assistant "VIN Override", "Unit System" and "Auto-connect on startup" settings, which had no effect; units always follow Home Assistant
 
 ## [0.6.0] - 2026-10-26
 

@@ -211,7 +211,7 @@ See the dedicated [CSV Import](csv-import.md) guide for the full flow.
 
 Configure the source adapters LightningROD reads from. Two adapters ship today:
 
-- **HA FordPass** — Home Assistant URL, long-lived access token, VIN override, unit system, auto-connect toggle, plus live connection status, event counters, and Reconnect / Disconnect / Backfill controls.
+- **HA FordPass** — Home Assistant URL and long-lived access token, plus live connection status, event counters, and Reconnect / Disconnect / Backfill controls.
 - **HA Gas Price** — Home Assistant sensor entity IDs for station and average gas prices.
 
 Each adapter has its own enable toggle, so you can disable one source without unwiring the other. See the [Home Assistant Integration](home-assistant.md) guide for the full FordPass flow.
