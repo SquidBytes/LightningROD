@@ -17,15 +17,36 @@
             {# Demo banner inside drawer-content so it doesn't push the
                100vh drawer below the fold and force whole-page scroll. #}
             {% include 'partials/demo_banner.html' %}
-            <!-- Mobile navbar with hamburger -->
-            <div class="navbar bg-base-200 lg:hidden">
-                <label for="main-drawer" class="btn btn-ghost btn-square">
+            {# Phone and tablet nav; the sidebar takes over from lg. Fixed to the
+               bottom, but ahead of main so it shows before heavy pages finish parsing. #}
+            <nav class="dock bg-base-200 lg:hidden" aria-label="Main">
+                <a href="/" class="{{ 'dock-active text-brand-accent' if active_page == 'dashboard' }}"{% if active_page == 'dashboard' %} aria-current="page"{% endif %}>
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6" /></svg>
+                    <span class="dock-label">Home</span>
+                </a>
+                <a href="/battery" class="{{ 'dock-active text-brand-accent' if active_page == 'battery' }}"{% if active_page == 'battery' %} aria-current="page"{% endif %}>
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 8h14a1 1 0 011 1v6a1 1 0 01-1 1H4a1 1 0 01-1-1V9a1 1 0 011-1zm16 3h1" /></svg>
+                    <span class="dock-label">Battery</span>
+                </a>
+                <a href="/charging/sessions" class="{{ 'dock-active text-brand-accent' if active_page == 'sessions' }}"{% if active_page == 'sessions' %} aria-current="page"{% endif %}>
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
+                    <span class="dock-label">Charging</span>
+                    <span class="absolute top-0 left-1/2 ml-2"
+                          hx-get="/charging/sessions/review-count-badge"
+                          hx-trigger="load, sessionReviewResolved from:body"
+                          hx-swap="innerHTML"></span>
+                </a>
+                <a href="/driving/sessions" class="{{ 'dock-active text-brand-accent' if active_page == 'trip_sessions' }}"{% if active_page == 'trip_sessions' %} aria-current="page"{% endif %}>
+                    <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 20l-5.447-2.724A1 1 0 013 16.382V5.618a1 1 0 011.447-.894L9 7m0 13l6-3m-6 3V7m6 10l5.447 2.724A1 1 0 0021 18.382V7.618a1 1 0 00-.553-.894L15 4m0 13V4m0 0L9 7" /></svg>
+                    <span class="dock-label">Trips</span>
+                </a>
+                <label for="main-drawer">
                     <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16" /></svg>
+                    <span class="dock-label">Menu</span>
                 </label>
-                <span class="text-brand-accent font-bold text-xl ml-2">LightningROD</span>
-            </div>
+            </nav>
             <!-- Main content -->
-            <main class="flex-1 overflow-y-auto p-6">
+            <main class="flex-1 overflow-y-auto p-6 max-lg:pb-24">
                 {% block content %}{% endblock %}
             </main>
         </div>

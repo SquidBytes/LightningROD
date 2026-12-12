@@ -143,6 +143,13 @@ html[data-theme="dark"] { background-color: oklch(23.26% 0.014 253.1); }
   }
 }
 
+/* Below lg the bottom nav bar is showing: page toasts sit above it. */
+@media (max-width: 1023.98px) {
+  #toast-root {
+    bottom: calc(4.5rem + env(safe-area-inset-bottom));
+  }
+}
+
 /* ── Tab-active contrast (Phase 35 / D-10, D-11) ─────────────────────
    Beef up tab-active state on every tabs-bordered instance.
    Stronger bottom-border + brand-accent color + semibold weight.

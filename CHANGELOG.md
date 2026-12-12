@@ -23,6 +23,8 @@ For feature documentation, see the docs site at
 
 - Pages without charts load faster because they no longer download the chart library
 - Charts fit the screen on phones and hide their toolbar
+- Phones and tablets get a bottom navigation bar (Home, Battery, Charging, Trips, Menu) in place of the top menu button
+- Charging session and trip drawers fill the screen on phones
 - The charge curve in the charging session drawer is now a lightweight drawing
 - Charging sessions with any known charger-type spelling (`AC_CHARGING`, `DC_COMBO`, `L1`, …) are now stored as `AC` or `DC`; existing rows are updated on upgrade
 - Battery and vehicle readings from Home Assistant are now stamped with the time the vehicle took them, and a reading delivered twice is stored once
