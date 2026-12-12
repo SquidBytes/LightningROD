@@ -16,7 +16,7 @@ For feature documentation, see the docs site at
 ### Changed
 
 - Home Assistant now reads three FordPass entities only: Metrics, Events and Energy Transfer Log Entry. Metrics and Events are off by default in the FordPass integration and must be enabled
-- Home Assistant trips are now worked out from the ignition and odometer, so every drive is recorded even when Ford sends no trip summary (#110)
+- Home Assistant trips are now worked out from the ignition and odometer, so every drive is recorded even when Ford sends no trip summary (#110). This needs the event archive, which is on by default
 - Vehicle position from Home Assistant now comes from the vehicle's own GPS reading and carries the time it was taken
 - Charging session temperatures from Home Assistant are now the readings taken at the start and end of that charge
 
