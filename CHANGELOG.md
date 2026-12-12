@@ -15,6 +15,11 @@ For feature documentation, see the docs site at
 
 ### Changed
 
+- Home Assistant now reads three FordPass entities only: Metrics, Events and Energy Transfer Log Entry. Metrics and Events are off by default in the FordPass integration and must be enabled
+- Home Assistant trips are now worked out from the ignition and odometer, so every drive is recorded even when Ford sends no trip summary (#110)
+- Vehicle position from Home Assistant now comes from the vehicle's own GPS reading and carries the time it was taken
+- Charging session temperatures from Home Assistant are now the readings taken at the start and end of that charge
+
 - Pages without charts load faster because they no longer download the chart library
 - Charts fit the screen on phones and hide their toolbar
 - The charge curve in the charging session drawer is now a lightweight drawing
@@ -29,10 +34,13 @@ For feature documentation, see the docs site at
 - Renaming or merging a location now updates the name shown on its charging sessions, and picking a location while editing a session shows that location's name
 - Error messages from saves, deletes and uploads now appear as a toast on every page
 - Saving a vehicle whose VIN or device ID already exists now shows an error instead of a success toast
+- The Home Assistant status card now shows when data was last written instead of "Never"
 
 - Fixed location recording stopping after the first GPS reading on SQLite installs
 
 ### Removed
+
+- Removed the Home Assistant "VIN Override" setting, which never had any effect
 
 ## [0.6.0] - 2026-10-26
 
