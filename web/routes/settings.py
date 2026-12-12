@@ -33,6 +33,7 @@ from web.queries.ice_vehicles import (
     set_default_ice_vehicle,
     update_ice_vehicle,
 )
+from web.queries.locations import relabel_sessions
 from web.queries.settings import (
     RAW_ARCHIVE_MAX_RETENTION_DAYS,
     clamp_retention_days,
@@ -980,11 +981,13 @@ async def update_location_route(
     cost_per_kwh: Decimal | None = Form(None),
 ):
     """Update a location and return the refreshed location list."""
-    await update_location(
+    loc = await update_location(
         db, location_id, location_name, location_type, notes,
         address=address or None, latitude=latitude, longitude=longitude,
         cost_per_kwh=cost_per_kwh,
     )
+    if loc:
+        await relabel_sessions(db, loc, replaced_network_id=loc.network_id)
     locations = await get_locations_for_network(db, network_id)
     stall_counts: dict[int, int] = {}
     if locations:
