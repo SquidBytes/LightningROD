@@ -12,11 +12,15 @@ LightningROD connects to [Home Assistant](https://www.home-assistant.io/) throug
 
 ### Enable the Metrics and Events entities
 
-ha-fordpass creates `Metrics`, `Events`, `States` and `Vehicles` as diagnostic
-entities that are **disabled by default**, so a fresh install exposes none of
-them. Metrics and Events are where battery history and completed trips come
-from — without them LightningROD records charging sessions but no battery
-readings and no trips.
+!!! warning "Required"
+    ha-fordpass creates `Metrics` and `Events` **disabled by default**. Until you
+    enable them, LightningROD records charging sessions and nothing else.
+
+| Entity | Needed for | On by default |
+|---|---|---|
+| `Metrics` | Battery and vehicle history, position, trips | No. **Enable it.** |
+| `Events` | Exact distance, energy and temperatures on a trip | No. **Enable it.** |
+| `Energy Transfer Log Entry` | Charging sessions | Yes |
 
 In Home Assistant, go to **Settings → Devices & Services → FordPass → 1 device**,
 open the entity list, find `Metrics` and `Events`, and enable each one. It can

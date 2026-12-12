@@ -39,6 +39,12 @@
               hx-target="closest .card" hx-swap="outerHTML"
               class="space-y-4 mt-4 max-w-2xl">
 
+            {% if is_ha %}
+            <div class="alert alert-info text-sm">
+                <span>In Home Assistant, enable the FordPass <strong>Metrics</strong> and <strong>Events</strong> entities. Both are off by default, and without Metrics no battery history, position or trips are recorded. <a class="link" href="https://docs.lightningrod.dev/guide/home-assistant/" target="_blank" rel="noopener">How to enable them</a></span>
+            </div>
+            {% endif %}
+
             {# Connection: URL + Token (shared across all HA integrations) #}
             <label class="form-control w-full">
                 <div class="label"><span class="label-text font-semibold">URL</span></div>
