@@ -32,7 +32,7 @@ def discover_adapters() -> list[tuple[str, list[DataMapping]]]:
     out: list[tuple[str, list[DataMapping]]] = []
     for source in REGISTRY:
         module = importlib.import_module(source.adapter_module)
-        mappings = list(getattr(module, "DATA_MAP", []))
+        mappings = list(getattr(module, "DATA_MAP", {}).values())
         out.append((source.source_name, mappings))
     out.sort(key=lambda pair: pair[0])
     return out

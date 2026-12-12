@@ -1,11 +1,8 @@
-"""Ensure every unit-aware DB column has a matching field mapping, and that
-every mapping names something Home Assistant actually emits.
+"""Every unit-ful column the adapter writes has a mapping, and every mapping names a real field.
 
-Columns are discovered from SQLAlchemy metadata so new ones are checked
-without editing a hard-coded list. Attribute names are checked against the
-recorded payload fixtures, which are the only ha-fordpass ground truth
-available at test time — a mapping that names an attribute the integration
-never emits has no fixture to resolve against and fails.
+Columns are discovered from SQLAlchemy metadata, so a new one is checked
+without editing a list. Field names are checked against the recorded payload
+fixtures, the only ha-fordpass ground truth available at test time.
 """
 
 import json
@@ -17,15 +14,12 @@ import db.models.battery_status  # noqa: F401
 import db.models.charging_session  # noqa: F401
 import db.models.trip_metrics  # noqa: F401
 import db.models.vehicle_status  # noqa: F401
-
-# Trigger model imports so Base.metadata is fully populated.
-from db.models import Base  # re-exported from db.models.__init__
+from db.models import Base
+from web.services.sources.ford.ha_fordpass.adapter import DATA_MAP
 
 pytestmark = pytest.mark.unit
 
-# Tables this mapping-coverage invariant applies to.
-# Other tables (ev_vehicles, ev_location, reference data, etc.) are out of
-# scope because they are not populated through the ha_fordpass adapter.
+# The tables the ha_fordpass adapter writes measurements to.
 _WATCHED_TABLES: set[str] = {
     "ev_trip_metrics",
     "ev_charging_session",
@@ -33,64 +27,51 @@ _WATCHED_TABLES: set[str] = {
     "ev_vehicle_status",
 }
 
-# Column-name substrings that indicate a unit-ful physical quantity.
-# A column whose name contains ANY of these tokens is considered unit-ful
-# unless it is listed in _EXEMPTIONS below. Keep this list tight — adding a
-# too-broad suffix will enrol unrelated columns and force spurious
-# exemption entries.
+# A column whose name contains one of these holds a physical quantity.
 _UNIT_FUL_TOKENS: tuple[str, ...] = (
-    "range",        # hv_battery_range, hv_battery_max_range, range_regenerated
-    "distance",     # distance, distance_added
-    "energy_consumed",  # trip energy
-    "temp",         # ambient_temp, cabin_temp, battery_temp_start, outside_air_temp
-    "temperature",  # hv_battery_temperature (redundant superset of 'temp' but documents intent)
-    "efficiency",   # trip efficiency
-    "capacity",     # hv_battery_capacity (raw Wh -> kWh)
+    "range", "distance", "energy_consumed", "temp", "efficiency", "capacity",
 )
 
-# Explicit exemption list. Each entry MUST carry a justification comment.
-# Rule: a column is exempt ONLY if its value is not a physical quantity
-# that requires unit conversion on ingestion (percentages, voltages already
-# SI, scores, counts, currency, version tags).
-_EXEMPTIONS: set[tuple[str, str]] = {
-    # Scores are 0-100 dimensionless
-    ("ev_trip_metrics", "charge_regenerated"),
-    ("ev_trip_metrics", "speed_score"),
-    ("ev_trip_metrics", "acceleration_score"),
-    ("ev_trip_metrics", "deceleration_score"),
-    # electrical_efficiency is a dimensionless trip-score field (0-100) per
-    # ha-fordpass; matches 'efficiency' token but is NOT a unit-ful quantity.
-    ("ev_trip_metrics", "electrical_efficiency"),
-    # odometer_start/end derived at write-time from ev_vehicle_status.odometer
-    # (closest-reading lookup); not a direct HA-source field, so no DataMapping.
-    ("ev_trip_metrics", "odometer_start"),
-    ("ev_trip_metrics", "odometer_end"),
-    # Already-SI scalar columns that don't match any token would not need
-    # exemptions, but we keep the SI groupings for documentation parity.
+# Computed by the writers from columns that are themselves mapped: column -> its inputs.
+_DERIVED: dict[tuple[str, str], tuple[tuple[str, str], ...]] = {
+    # distance / energy_consumed.
+    ("ev_trip_metrics", "efficiency"): (
+        ("ev_trip_metrics", "distance"), ("ev_trip_metrics", "energy_consumed"),
+    ),
+    # The charge log carries no temperature; the status row nearest each end does.
+    ("ev_charging_session", "battery_temp_start"): (("ev_battery_status", "hv_battery_temperature"),),
+    ("ev_charging_session", "battery_temp_end"): (("ev_battery_status", "hv_battery_temperature"),),
+    ("ev_charging_session", "ambient_temp_start"): (("ev_vehicle_status", "outside_temperature"),),
+    ("ev_charging_session", "ambient_temp_end"): (("ev_vehicle_status", "outside_temperature"),),
 }
 
-
-# ---------------------------------------------------------------------------
-# Attribute-existence invariant
-# ---------------------------------------------------------------------------
+# Written by no ingestion source.
+_UNWRITTEN: set[tuple[str, str]] = {
+    # Ford's metrics carry no cabin temperature; only the trip record does.
+    ("ev_vehicle_status", "cabin_temperature"),
+}
 
 _FIXTURES_DIR = Path(__file__).parent.parent / "fixtures" / "ha_payloads"
 _FIXTURE_VIN = "YOUR_VIN"
-_METRICS_SUFFIX = "_metrics"
+_METRICS_ID = f"sensor.fordpass_{_FIXTURE_VIN}_metrics"
+_EVENTS_ID = f"sensor.fordpass_{_FIXTURE_VIN}_events"
+_CHARGE_LOG_ID = f"sensor.fordpass_{_FIXTURE_VIN}_energytransferlogentry"
 _TRIP_SEGMENT_PREFIX = "xev-key-off-trip-segment-data."
-# Injected by Home Assistant, not part of the source payload.
-_HA_INJECTED = {"friendly_name", "icon", "unit_of_measurement", "device_class"}
-
-
 # The full Ford metrics dict; the four unit-matrix fixtures carry only a slice of it.
 _FULL_METRICS = _FIXTURES_DIR.parent / "ha_metrics" / "metrics_full.json"
 
 
 def _load_fixtures() -> list[tuple[str, dict]]:
-    paths = [*sorted(_FIXTURES_DIR.glob("*.json")), _FULL_METRICS]
-    out = [(path.name, json.loads(path.read_text())) for path in paths]
-    assert out, f"No payload fixtures found under {_FIXTURES_DIR}"
+    """Each fixture as {entity_id: state}; the charge-log captures are one bare state."""
+    out = []
+    for path in [*sorted(_FIXTURES_DIR.glob("*.json")), _FULL_METRICS]:
+        payload = json.loads(path.read_text())
+        out.append((path.name, {payload["entity_id"]: payload} if "entity_id" in payload else payload))
     return out
+
+
+def _matrix_fixture() -> dict:
+    return dict(_load_fixtures())["metric_ha_metric_vehicle.json"]
 
 
 def _trip_segment_keys(attributes: dict) -> set[str]:
@@ -105,154 +86,51 @@ def _trip_segment_keys(attributes: dict) -> set[str]:
     return keys
 
 
-def _resolves(entity_id: str, state: dict, attribute: str) -> bool:
-    """Is `attribute` observable on this recorded entity payload?"""
-    if attribute == "state":
-        return "state" in state
-
+def _resolves(entity_id: str, state: dict, field: str) -> bool:
+    """Is `field` observable on this recorded entity payload?"""
     attributes = state.get("attributes") or {}
-
-    if attribute.startswith(_TRIP_SEGMENT_PREFIX):
-        return attribute[len(_TRIP_SEGMENT_PREFIX):] in _trip_segment_keys(attributes)
-
-    node = attributes
-    *parents, leaf = attribute.split(".")
-    for segment in parents:
-        if not isinstance(node, dict) or segment not in node:
-            return False
-        node = node[segment]
-    if entity_id.endswith(_METRICS_SUFFIX) and leaf not in attributes:
+    if field.startswith(_TRIP_SEGMENT_PREFIX):
+        return field.removeprefix(_TRIP_SEGMENT_PREFIX) in _trip_segment_keys(attributes)
+    if entity_id != _METRICS_ID:
+        node = attributes
+        for segment in field.split("."):
+            if not isinstance(node, dict) or segment not in node:
+                return False
+            node = node[segment]
+        return True
+    value = attributes.get(field)
+    if value is None:
         # Coaching scores sit under customMetrics, keyed by a vehicle-specific
         # name that contains the mapped one.
         custom = attributes.get("customMetrics") or {}
-        match = next((v for k, v in custom.items() if leaf in k), None)
-        node = {} if match is None else {leaf: match}
-    if not isinstance(node, dict) or leaf not in node:
-        return False
-
-    # Every attribute of the metrics entity is one of Ford's raw metrics,
-    # which arrive as {"updateTime": ..., "value": <scalar>} wrappers.
-    if entity_id.endswith(_METRICS_SUFFIX) and leaf not in _HA_INJECTED:
-        value = node[leaf]
-        # Per-wheel and per-door metrics are a list of wrappers.
-        wrappers = value if isinstance(value, list) else [value]
-        return bool(wrappers) and all(isinstance(w, dict) and "value" in w for w in wrappers)
-    return True
+        value = next((v for k, v in custom.items() if field in k), None)
+    # Every metric is a {"value": ...} wrapper, or a list of them per wheel or door.
+    wrappers = value if isinstance(value, list) else [value]
+    return bool(wrappers) and all(isinstance(w, dict) and "value" in w for w in wrappers)
 
 
-def _is_unit_ful(column_name: str) -> bool:
-    lc = column_name.lower()
-    return any(tok in lc for tok in _UNIT_FUL_TOKENS)
+def _unit_ful_columns() -> set[tuple[str, str]]:
+    return {
+        (name, col.name)
+        for name, table in Base.metadata.tables.items()
+        if name in _WATCHED_TABLES
+        for col in table.columns
+        if any(token in col.name.lower() for token in _UNIT_FUL_TOKENS)
+    }
 
 
-def _discover_unit_ful_columns() -> set[tuple[str, str]]:
-    out: set[tuple[str, str]] = set()
-    for table_name, table in Base.metadata.tables.items():
-        if table_name not in _WATCHED_TABLES:
-            continue
-        for col in table.columns:
-            if _is_unit_ful(col.name):
-                out.add((table_name, col.name))
-    return out
+def _mapped_columns() -> set[tuple[str, str]]:
+    return {(m.db_table, m.db_column) for m in DATA_MAP.values()}
 
 
 def test_watched_tables_are_present_in_metadata():
-    """Guardrail: if a watched table is missing from metadata (e.g. model
-    file not imported), the invariant becomes silently vacuous. Fail loud.
-    """
-    missing = _WATCHED_TABLES - set(Base.metadata.tables.keys())
-    assert not missing, f"Watched tables missing from metadata: {missing}"
+    """A missing table would make the coverage check pass on nothing."""
+    assert _WATCHED_TABLES <= set(Base.metadata.tables)
 
 
-def test_all_unit_ful_columns_have_mappings():
-    from web.services.sources.ford.ha_fordpass.adapter import DATA_MAP
-    discovered = _discover_unit_ful_columns()
-    covered = {(c.db_table, c.db_column) for c in DATA_MAP}
-    missing = discovered - covered - _EXEMPTIONS
-    assert not missing, (
-        f"Unit-ful columns without a DATA_MAP entry: {missing}\n"
-        f"Discovered {len(discovered)} unit-ful columns across "
-        f"{_WATCHED_TABLES}, {len(covered)} have mappings, "
-        f"{len(_EXEMPTIONS)} exempt.\n"
-        "Fix: add the mapping in web/services/sources/ford/ha_fordpass/adapter.py, "
-        "OR add the column to _EXEMPTIONS here with a justification comment."
-    )
-
-
-def test_every_mapping_field_appears_in_a_recorded_payload():
-    """A mapping may only name an attribute ha-fordpass actually emits.
-
-    This is what kept a `cabinTemperature` attribute that does not exist, an
-    `xevBatteryAmperage`/`xevBatteryPower` pair Ford never sends, and an
-    `ambientTemp` reading of the wrong field alive through a green suite.
-    """
-    from web.services.sources.ford.ha_fordpass.adapter import DATA_MAP
-
-    fixtures = _load_fixtures()
-    unresolved: list[str] = []
-    for mapping in DATA_MAP:
-        entity_id = mapping.source.pattern.replace("{vin}", _FIXTURE_VIN)
-        found_in = [
-            name
-            for name, payload in fixtures
-            if entity_id in payload
-            and _resolves(entity_id, payload[entity_id], mapping.source_field)
-        ]
-        if not found_in:
-            unresolved.append(f"{entity_id}.{mapping.source_field}")
-
-    assert not unresolved, (
-        "Mappings naming attributes no recorded payload carries:\n  "
-        + "\n  ".join(sorted(unresolved))
-        + "\nFix: correct the mapping in "
-        "web/services/sources/ford/ha_fordpass/adapter.py to the attribute the "
-        "integration emits, OR add a captured payload under "
-        "tests/fixtures/ha_payloads/ that proves the attribute is real."
-    )
-
-
-def test_attribute_resolver_rejects_attributes_that_are_absent():
-    """Guardrail: the resolver must not wave through anything it is handed."""
-    _, payload = _load_fixtures()[0]
-    metrics_id = f"sensor.fordpass_{_FIXTURE_VIN}_metrics"
-    events_id = f"sensor.fordpass_{_FIXTURE_VIN}_events"
-
-    assert _resolves(metrics_id, payload[metrics_id], "xevBatteryRange")
-    assert not _resolves(metrics_id, payload[metrics_id], "xevBatteryAmperage")
-    assert not _resolves(metrics_id, payload[metrics_id], "xevBatteryPower")
-    assert not _resolves(
-        events_id, payload[events_id], "xev-key-off-trip-segment-data.not_a_key"
-    )
-    assert not _resolves(
-        f"sensor.fordpass_{_FIXTURE_VIN}_cabintemperature",
-        payload[f"sensor.fordpass_{_FIXTURE_VIN}_cabintemperature"],
-        "cabinTemperature",
-    )
-
-
-def test_metrics_mapping_field_must_be_value_wrapped():
-    """An unwrapped metrics attribute must not satisfy the invariant."""
-    metrics_id = f"sensor.fordpass_{_FIXTURE_VIN}_metrics"
-    flat = {"state": 1, "attributes": {"xevBatteryRange": 343.9}}
-    assert not _resolves(metrics_id, flat, "xevBatteryRange")
-
-
-def test_exemptions_only_apply_to_watched_tables():
-    """Protect against stale exemption entries surviving a table rename."""
-    for table, col in _EXEMPTIONS:
-        assert table in _WATCHED_TABLES, (
-            f"Exemption {(table, col)} references non-watched table '{table}'. "
-            "Either remove the exemption or add the table to _WATCHED_TABLES."
-        )
-
-
-def test_discovery_finds_expected_minimum_set():
-    """Sanity: ensure the token-based discovery captures the known
-    unit-ful columns. If discovery regresses (e.g. a token gets dropped),
-    this test fails loudly before the coverage check can silently pass.
-    """
-    discovered = _discover_unit_ful_columns()
-    must_find = {
+def test_discovery_finds_the_known_unit_ful_columns():
+    """A dropped token would let the coverage check pass on less."""
+    assert _unit_ful_columns() >= {
         ("ev_trip_metrics", "distance"),
         ("ev_trip_metrics", "energy_consumed"),
         ("ev_trip_metrics", "efficiency"),
@@ -262,15 +140,71 @@ def test_discovery_finds_expected_minimum_set():
         ("ev_trip_metrics", "outside_air_temp"),
         ("ev_charging_session", "distance_added"),
         ("ev_charging_session", "battery_temp_start"),
-        ("ev_charging_session", "battery_temp_end"),
-        ("ev_charging_session", "ambient_temp_start"),
         ("ev_charging_session", "ambient_temp_end"),
         ("ev_battery_status", "hv_battery_range"),
         ("ev_battery_status", "hv_battery_max_range"),
+        ("ev_battery_status", "hv_battery_capacity"),
         ("ev_battery_status", "hv_battery_temperature"),
+        ("ev_vehicle_status", "outside_temperature"),
     }
-    missing = must_find - discovered
-    assert not missing, (
-        f"Token-based discovery missed expected unit-ful columns: {missing}. "
-        "Review _UNIT_FUL_TOKENS."
+
+
+def test_every_unit_ful_column_is_mapped_derived_or_unwritten():
+    unaccounted = _unit_ful_columns() - _mapped_columns() - set(_DERIVED) - _UNWRITTEN
+
+    assert not unaccounted, f"unit-ful columns with no DATA_MAP entry: {sorted(unaccounted)}"
+
+
+def test_every_derived_column_is_computed_from_mapped_columns():
+    for column, inputs in _DERIVED.items():
+        assert set(inputs) <= _mapped_columns(), column
+
+
+def test_no_exemption_names_a_mapped_or_unknown_column():
+    """An exemption that outlives its reason hides the next gap."""
+    exempt = set(_DERIVED) | _UNWRITTEN
+
+    assert exempt <= _unit_ful_columns()
+    assert not exempt & _mapped_columns()
+
+
+def test_every_mapping_field_appears_in_a_recorded_payload():
+    """A `cabinTemperature` attribute and an `xevBatteryAmperage` metric that never existed
+    once stayed mapped through a green suite."""
+    fixtures = _load_fixtures()
+    unresolved = sorted(
+        f"{pattern}.{mapping.source_field}"
+        for (pattern, _), mapping in DATA_MAP.items()
+        if not any(
+            (entity_id := pattern.replace("{vin}", _FIXTURE_VIN)) in payload
+            and _resolves(entity_id, payload[entity_id], mapping.source_field)
+            for _, payload in fixtures
+        )
     )
+
+    assert not unresolved, f"mapped fields no recorded payload carries: {unresolved}"
+
+
+def test_the_map_reads_only_the_three_parsed_entities():
+    patterns = {pattern.replace("{vin}", _FIXTURE_VIN) for pattern, _ in DATA_MAP}
+
+    assert patterns == {_METRICS_ID, _EVENTS_ID, _CHARGE_LOG_ID}
+
+
+def test_the_resolver_rejects_fields_that_are_absent():
+    """The resolver must not wave through anything it is handed."""
+    payload = _matrix_fixture()
+
+    assert _resolves(_METRICS_ID, payload[_METRICS_ID], "xevBatteryRange")
+    assert not _resolves(_METRICS_ID, payload[_METRICS_ID], "xevBatteryAmperage")
+    assert _resolves(_EVENTS_ID, payload[_EVENTS_ID], f"{_TRIP_SEGMENT_PREFIX}trip_duration")
+    assert not _resolves(_EVENTS_ID, payload[_EVENTS_ID], f"{_TRIP_SEGMENT_PREFIX}not_a_key")
+    assert _resolves(_CHARGE_LOG_ID, payload[_CHARGE_LOG_ID], "plugDetails.totalDistanceAdded")
+    assert not _resolves(_CHARGE_LOG_ID, payload[_CHARGE_LOG_ID], "plugDetails.batteryTemperature")
+    assert not _resolves(_CHARGE_LOG_ID, payload[_CHARGE_LOG_ID], "batteryTemperature")
+
+
+def test_an_unwrapped_metric_does_not_count_as_present():
+    flat = {"state": 1, "attributes": {"xevBatteryRange": 343.9}}
+
+    assert not _resolves(_METRICS_ID, flat, "xevBatteryRange")

@@ -4,22 +4,21 @@ Matches incoming HA state_changed events against the configured gas-price
 sensor entity_ids, which still live in app_settings rather than this source's
 own config_json row.
 
-The runtime calls `try_handle_event` first and falls through to ha_fordpass
-slug dispatch when it returns False.
+The runtime calls `try_handle_event` first and falls through to the fordpass
+adapter when it returns False.
 """
 
 from __future__ import annotations
 
 import logging
 import time
-from typing import Any
 
 from web.services.units.data_map import DataMapping
 
 logger = logging.getLogger("lightningrod.sources.ha_gas_price")
 
-# Required by SourceAdapter Protocol; gas-price has no unit-ful columns.
-DATA_MAP: list[DataMapping] = []
+# Gas prices have no unit-ful columns.
+DATA_MAP: dict[tuple[str, str], DataMapping] = {}
 
 # Cache for gas sensor entity_ids from app_settings to avoid per-event DB query
 _gas_sensor_cache: dict[str, str] = {}
@@ -74,9 +73,8 @@ async def try_handle_event(entity_id: str, new_state: dict, db) -> bool:
     for the caller to commit). Returns False when the event is not
     actionable — entity_id does not match a configured sensor, state is
     non-numeric, or the parsed price is non-positive. The runtime falls
-    through to slug-based ha_fordpass dispatch on False; this is a safe
-    no-op for gas-sensor entity_ids since `extract_slug` returns None
-    for non-fordpass entities.
+    through to the fordpass adapter on False, which ignores any other
+    entity id.
 
     Reads the configured entity_ids (cached) and delegates to
     `handle_gas_sensor_event`. Short-circuits to False when neither
@@ -94,20 +92,3 @@ async def try_handle_event(entity_id: str, new_state: dict, db) -> bool:
     return await handle_gas_sensor_event(
         entity_id, new_state, station_entity, average_entity, db
     )
-
-
-async def process_sample(
-    source_ref: str,
-    payload: dict,
-    db: Any,
-    source_config: dict | None = None,
-) -> None:
-    """SourceAdapter Protocol entry point. Delegates to try_handle_event.
-
-    The Protocol requires `process_sample` returning None; gas-price's
-    natural entry point is `try_handle_event` (returns bool). This shim
-    adapts that signature for any future caller that walks REGISTRY and
-    dispatches by Protocol shape. `source_ref` is an HA entity_id and `payload`
-    the event's new_state; gas-price reads no source config.
-    """
-    await try_handle_event(source_ref, payload, db)

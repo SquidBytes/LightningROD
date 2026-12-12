@@ -1,13 +1,7 @@
-"""Batched vehicle status rows are dated when they were written, not read.
+"""Status rows are dated when the vehicle took the reading, not when it reached us.
 
-`handle_vehicle_status` accumulates fields into `_pending_vehicle_status` and
-stamps `_recorded_at = datetime.now(UTC)` the moment the batch is opened,
-discarding the `last_updated` each state carries. Live, the two are the same
-instant.
-
-The connect-time catch-up sweep replays every entity's current state, and a
-parked car's states can be many hours old. Those readings are then filed
-under the reconnect time. `_flush_battery_status` stamps the same way.
+The connect-time catch-up sweep re-sends every entity's current state, and a
+parked car's states can be many hours old.
 """
 
 from __future__ import annotations
@@ -17,81 +11,59 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import select
 
+from db.models.battery_status import EVBatteryStatus
 from db.models.vehicle_status import EVVehicleStatus
-from web.services.sources.ford.ha_fordpass.dispatch import dispatch_slug
+from tests.conftest import FixedSessionFactory
+from tests.test_ha_fordpass.states import DEVICE, entity_id, metrics_state
+from web.services.ingestion.ha_websocket import HAWebSocketRuntime
+from web.util.timestamps import utc
 
 pytestmark = [pytest.mark.ha_sim, pytest.mark.db]
 
-HA_CONFIG = {"unit_system": {"length": "km", "temperature": "°C"}}
+
+@pytest.fixture
+def runtime(monkeypatch, db_session):
+    """A runtime whose sessions, and the archive's, are the test session."""
+    import db.engine as db_engine
+    import web.services.ingestion.raw_archive as archive_module
+
+    factory = FixedSessionFactory(db_session)
+    monkeypatch.setattr(db_engine, "AsyncSessionLocal", factory)
+    monkeypatch.setattr(archive_module, "AsyncSessionLocal", factory)
+    archive_module.raw_archive.reset()
+    yield HAWebSocketRuntime(1, "ws://unused", "token")
+    archive_module.raw_archive.reset()
 
 
-def _state(vin: str, slug: str, value: str, when: datetime) -> dict:
-    return {
-        "entity_id": f"sensor.fordpass_{vin}_{slug}",
-        "state": value,
-        "attributes": {"unit_of_measurement": "km"} if slug == "odometer" else {},
-        "last_changed": when.isoformat(),
-        "last_updated": when.isoformat(),
-    }
+async def _status_rows(db, model):
+    return (await db.execute(select(model).where(model.device_id == DEVICE))).scalars().all()
 
 
-async def _batch_then_flush(db_session, vin: str, when: datetime) -> EVVehicleStatus:
-    """Dispatch two telemetry states stamped `when`, then flush the batch."""
-    for slug, value in (("odometer", "42123.0"), ("ignitionstatus", "OFF")):
-        await dispatch_slug(
-            f"sensor.fordpass_{vin}_{slug}",
-            _state(vin, slug, value, when),
-            HA_CONFIG,
-            db_session,
-            config_id=99,
-        )
-    # lastrefresh is what closes the batch and writes the row.
-    await dispatch_slug(
-        f"sensor.fordpass_{vin}_lastrefresh",
-        _state(vin, "lastrefresh", when.isoformat(), when),
-        HA_CONFIG,
-        db_session,
-        config_id=99,
-    )
-    await db_session.flush()
-    return (
-        await db_session.execute(
-            select(EVVehicleStatus).where(EVVehicleStatus.device_id == vin)
-        )
-    ).scalar_one()
+def _parked_state(read_at: datetime, sent: datetime) -> dict:
+    state = metrics_state(read_at, "OFF", 42123.0)
+    state["last_updated"] = sent.isoformat()
+    return state
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "the pending batch stamps recorded_at with datetime.now() instead of "
-        "the state's last_updated, so the catch-up sweep files a parked car's "
-        "hours-old readings under the reconnect time"
-    ),
-)
-async def test_stale_snapshot_state_keeps_its_own_timestamp(db_session):
-    """A reading taken six hours ago belongs six hours ago on the timeline.
+async def test_stale_snapshot_state_keeps_its_own_timestamp(runtime, db_session):
+    """A reading taken six hours ago belongs six hours ago on the timeline."""
+    now = datetime.now(UTC).replace(microsecond=0)
+    six_hours_ago = now - timedelta(hours=6)
 
-    Filing it under the reconnect time puts a stationary odometer and an
-    hours-old ignition state at "now", which is what every trip and telemetry
-    query reads as the vehicle's present condition.
-    """
-    six_hours_ago = datetime.now(UTC) - timedelta(hours=6)
-    row = await _batch_then_flush(db_session, "STALEBATCH", six_hours_ago)
+    await runtime._dispatch(entity_id("metrics"), _parked_state(six_hours_ago, sent=now))
 
-    drift_hours = (
-        abs((row.recorded_at.replace(tzinfo=UTC) - six_hours_ago).total_seconds()) / 3600
-    )
-    assert drift_hours < 1, (
-        f"reading from {six_hours_ago} was recorded at {row.recorded_at} "
-        f"— {drift_hours:.1f} hours adrift"
-    )
+    (vehicle,) = await _status_rows(db_session, EVVehicleStatus)
+    (battery,) = await _status_rows(db_session, EVBatteryStatus)
+    assert (utc(vehicle.recorded_at), utc(battery.recorded_at)) == (six_hours_ago, six_hours_ago)
+    assert (vehicle.odometer, vehicle.ignition_status) == (42123.0, "OFF")
 
 
-async def test_live_state_is_recorded_at_the_time_it_arrived(db_session):
-    """The control: for a state that really is current, now() is correct."""
-    now = datetime.now(UTC)
-    row = await _batch_then_flush(db_session, "LIVEBATCH", now)
+async def test_the_same_stale_state_swept_on_two_reconnects_is_one_row(runtime, db_session):
+    now = datetime.now(UTC).replace(microsecond=0)
+    six_hours_ago = now - timedelta(hours=6)
 
-    drift = abs((row.recorded_at.replace(tzinfo=UTC) - now).total_seconds())
-    assert drift < 60, f"live reading recorded {drift:.0f}s from its own timestamp"
+    for sent in (now, now + timedelta(minutes=5)):
+        await runtime._dispatch(entity_id("metrics"), _parked_state(six_hours_ago, sent=sent))
+
+    for model in (EVVehicleStatus, EVBatteryStatus):
+        assert len(await _status_rows(db_session, model)) == 1

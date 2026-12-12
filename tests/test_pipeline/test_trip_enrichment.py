@@ -122,6 +122,16 @@ async def test_a_trip_that_ended_hours_before_the_reading_is_left_alone(db_sessi
 
 
 @pytest.mark.db
+async def test_a_reading_taken_during_the_drive_is_applied(db_session):
+    """Ford updates regen as the drive goes; the last such reading can precede switch-off."""
+    trip = await _trip(db_session)
+
+    await enrich_newest_trip(db_session, _reading(END - timedelta(minutes=10), charge_regenerated=3.0))
+
+    assert trip.charge_regenerated == 3.0
+
+
+@pytest.mark.db
 async def test_a_reading_from_before_the_trip_ended_is_not_applied(db_session):
     """Replaying an old payload must not write onto a later drive."""
     trip = await _trip(db_session)

@@ -6,7 +6,7 @@
                class="checkbox checkbox-sm checkbox-primary">
         <span class="label-text text-sm">Keep a copy of every Home Assistant event</span>
     </label>
-    <p class="text-xs text-base-content/50 -mt-2">Lets Data Repair rebuild missing trip details from LightningROD's own records instead of Home Assistant's limited history. Archived events are included in database backups.</p>
+    <p class="text-xs text-base-content/50 -mt-2">Home Assistant trips are worked out from these events, so turning this off stops trips from being recorded. It also lets Data Repair rebuild history from LightningROD's own records. Archived events are included in database backups.</p>
     <label class="form-control w-36">
         <span class="label-text text-xs mb-1">Keep for (days)</span>
         <input type="number" name="raw_archive_retention_days" min="0" step="1"

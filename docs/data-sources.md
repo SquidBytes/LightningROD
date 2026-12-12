@@ -42,24 +42,21 @@ the observable record of how each value is mapped and converted.
 
 | Source Entity | Source Field | Source Unit | DB Table | DB Column | DB Unit | Notes |
 |---|---|---|---|---|---|---|
-| `sensor.fordpass_{vin}_cabintemperature` | `state` | `degC` | `ev_vehicle_status` | `cabin_temperature` | `degC` | Time-series cabin temp from the cabintemperature entity state; the entity carries no cabinTemperature attribute. |
-| `sensor.fordpass_{vin}_elveh` | `maximumBatteryCapacity` | `Wh` | `ev_battery_status` | `hv_battery_capacity` | `kWh` | Elveh mirror of xevBatteryCapacity; same mixed Wh/kWh autoscale |
-| `sensor.fordpass_{vin}_elveh` | `maximumBatteryRange` | `km` | `ev_battery_status` | `hv_battery_max_range` | `km` | Elveh fallback for metrics xevBatteryMaximumRange; localize_distance |
-| `sensor.fordpass_{vin}_elveh` | `tripAmbientTemp` | `degC` | `ev_trip_metrics` | `ambient_temp` | `degC` | elveh temp attr: HA localizes per unit_system |
-| `sensor.fordpass_{vin}_elveh` | `tripCabinTemp` | `degC` | `ev_trip_metrics` | `cabin_temp` | `degC` | elveh temp attr: HA localizes per unit_system (imperial->degF, metric->degC) |
-| `sensor.fordpass_{vin}_elveh` | `tripDistanceTraveled` | `km` | `ev_trip_metrics` | `distance` | `km` | Legacy-fallback trip distance; ha-fordpass localizes per HA unit_system |
-| `sensor.fordpass_{vin}_elveh` | `tripEfficiency` | `km` | `ev_trip_metrics` | `efficiency` | `km` | tripDistanceTraveled / tripEnergyConsumed as computed by ha-fordpass, so km/kWh on metric HA and mi/kWh on imperial HA; the km<->mi factor converts it to canonical km/kWh. |
-| `sensor.fordpass_{vin}_elveh` | `tripOutsideAirAmbientTemp` | `degC` | `ev_trip_metrics` | `outside_air_temp` | `degC` | elveh temp attr: HA localizes per unit_system |
-| `sensor.fordpass_{vin}_elveh` | `tripRangeRegenerated` | `km` | `ev_trip_metrics` | `range_regenerated` | `km` | From metrics tripXevBatteryRangeRegenerated via localize_distance |
-| `sensor.fordpass_{vin}_elvehcharging` | `batteryTemperature` | `degC` | `ev_battery_status` | `hv_battery_temperature` | `degC` | Live charging battery temp; ha-fordpass localizes per unit_system |
-| `sensor.fordpass_{vin}_elvehcharging` | `batteryTemperature` | `degC` | `ev_charging_session` | `battery_temp_start` | `degC` | Cached from elvehcharging; applied at session-write time |
-| `sensor.fordpass_{vin}_elvehcharging` | `batteryTemperature` | `degC` | `ev_charging_session` | `battery_temp_end` | `degC` | Cached from elvehcharging; mirrored to start/end (single snapshot) |
-| `sensor.fordpass_{vin}_energytransferlogentry` | `plugDetails.totalDistanceAdded` | `km` | `ev_charging_session` | `distance_added` | `km` | HA-converted per ha-fordpass source (fordpass_handler.py:get_energy_transfer_log_attrs calls localize_distance on this field). Imperial HA -> miles, metric HA -> km. The adapter resolves the source unit per-event from ha_config.unit_system; to_metric handles the mi->km conversion back to canonical. |
-| `sensor.fordpass_{vin}_events` | `xev-key-off-trip-segment-data.ambient_temperature` | `degC` | `ev_trip_metrics` | `ambient_temp` | `degC` | Canonical metric source; Ford API key is ambient_temperature (raw °C) |
-| `sensor.fordpass_{vin}_events` | `xev-key-off-trip-segment-data.cabin_temperature` | `degC` | `ev_trip_metrics` | `cabin_temp` | `degC` | Canonical metric source; Ford API key is cabin_temperature (raw °C) |
-| `sensor.fordpass_{vin}_events` | `xev-key-off-trip-segment-data.distance_traveled` | `km` | `ev_trip_metrics` | `distance` | `km` | Canonical source; replaces elveh.tripDistanceTraveled |
-| `sensor.fordpass_{vin}_events` | `xev-key-off-trip-segment-data.energy_consumed` | `Wh` | `ev_trip_metrics` | `energy_consumed` | `kWh` | Canonical source; Wh -> kWh via to_metric |
-| `sensor.fordpass_{vin}_events` | `xev-key-off-trip-segment-data.outside_air_ambient_temperature` | `degC` | `ev_trip_metrics` | `outside_air_temp` | `degC` | Canonical metric source; Ford API key is outside_air_ambient_temperature (raw °C) |
+| `sensor.fordpass_{vin}_energytransferlogentry` | `energyConsumed` | `kWh` | `ev_charging_session` | `energy_kwh` | `kWh` |  |
+| `sensor.fordpass_{vin}_energytransferlogentry` | `energyTransferDuration.totalTime` | `s` | `ev_charging_session` | `charge_duration_seconds` | `s` |  |
+| `sensor.fordpass_{vin}_energytransferlogentry` | `plugDetails.totalDistanceAdded` | `km` | `ev_charging_session` | `distance_added` | `km` | The one value ha-fordpass converts to the Home Assistant unit system |
+| `sensor.fordpass_{vin}_energytransferlogentry` | `plugDetails.totalPluggedInTime` | `s` | `ev_charging_session` | `plugged_in_duration_seconds` | `s` |  |
+| `sensor.fordpass_{vin}_energytransferlogentry` | `power.max` | `W` | `ev_charging_session` | `max_power` | `kW` |  |
+| `sensor.fordpass_{vin}_energytransferlogentry` | `power.min` | `W` | `ev_charging_session` | `min_power` | `kW` |  |
+| `sensor.fordpass_{vin}_energytransferlogentry` | `power.weightedAverage` | `W` | `ev_charging_session` | `charging_kw` | `kW` |  |
+| `sensor.fordpass_{vin}_energytransferlogentry` | `stateOfCharge.firstSOC` | `%` | `ev_charging_session` | `start_soc` | `%` |  |
+| `sensor.fordpass_{vin}_energytransferlogentry` | `stateOfCharge.lastSOC` | `%` | `ev_charging_session` | `end_soc` | `%` |  |
+| `sensor.fordpass_{vin}_events` | `xev-key-off-trip-segment-data.ambient_temperature` | `degC` | `ev_trip_metrics` | `ambient_temp` | `degC` |  |
+| `sensor.fordpass_{vin}_events` | `xev-key-off-trip-segment-data.cabin_temperature` | `degC` | `ev_trip_metrics` | `cabin_temp` | `degC` |  |
+| `sensor.fordpass_{vin}_events` | `xev-key-off-trip-segment-data.distance_traveled` | `km` | `ev_trip_metrics` | `distance` | `km` |  |
+| `sensor.fordpass_{vin}_events` | `xev-key-off-trip-segment-data.energy_consumed` | `Wh` | `ev_trip_metrics` | `energy_consumed` | `kWh` |  |
+| `sensor.fordpass_{vin}_events` | `xev-key-off-trip-segment-data.outside_air_ambient_temperature` | `degC` | `ev_trip_metrics` | `outside_air_temp` | `degC` |  |
+| `sensor.fordpass_{vin}_events` | `xev-key-off-trip-segment-data.trip_duration` | `s` | `ev_trip_metrics` | `duration` | `s` |  |
 | `sensor.fordpass_{vin}_metrics` | `acceleratorPedalPosition` | `%` | `ev_vehicle_status` | `accelerator_position` | `%` |  |
 | `sensor.fordpass_{vin}_metrics` | `accumulated-acceleration-coaching-score` | `%` | `ev_trip_metrics` | `acceleration_score` | `%` |  |
 | `sensor.fordpass_{vin}_metrics` | `accumulated-deceleration-coaching-score` | `%` | `ev_trip_metrics` | `deceleration_score` | `%` |  |
@@ -93,9 +90,6 @@ the observable record of how each value is mapped and converted.
 | `sensor.fordpass_{vin}_metrics` | `xevTractionMotorCurrent` | `A` | `ev_battery_status` | `motor_amperage` | `A` |  |
 | `sensor.fordpass_{vin}_metrics` | `xevTractionMotorVoltage` | `V` | `ev_battery_status` | `motor_voltage` | `V` |  |
 | `sensor.fordpass_{vin}_metrics` | `yawRate` | `deg/s` | `ev_vehicle_status` | `yaw_rate` | `deg/s` |  |
-| `sensor.fordpass_{vin}_outsidetemp` | `state` | `degC` | `ev_charging_session` | `ambient_temp_start` | `degC` | Cached from the outsidetemp state; applied at session-write time |
-| `sensor.fordpass_{vin}_outsidetemp` | `state` | `degC` | `ev_charging_session` | `ambient_temp_end` | `degC` | Cached from the outsidetemp state; mirrored to start/end |
-| `sensor.fordpass_{vin}_outsidetemp` | `state` | `degC` | `ev_vehicle_status` | `outside_temperature` | `degC` | Time-series ambient temp from the outsidetemp entity state. Shares its source with ev_charging_session.ambient_temp_start/end (different cache discipline — vehicle_status writes per snapshot). |
 
 ## ha_gas_price
 

@@ -1,9 +1,8 @@
 """Admin: Data Sources diagnostic page.
 
 Lets the user trace any displayed value back to source entity -> field ->
-unit -> the raw value last observed. Detection records are merged in so the
-table also shows sources that resolve their unit at read time and therefore
-have no DATA_MAP entry.
+unit -> the value last seen. The last-seen values come from each running
+runtime's `health`; a source with no runtime shows its mappings alone.
 
 Ungated because the app is single-user; multi-user would add a guard here.
 """
@@ -20,50 +19,42 @@ from web.dependencies import DbSession
 from web.queries.vehicles import get_active_vehicle, get_all_vehicles
 from web.services.ingestion import supervisor
 from web.services.sources.registry import REGISTRY
-from web.services.units import detection
 from web.services.units.data_map import DataMapping
 
 router = APIRouter(prefix="/admin")
 templates = Jinja2Templates(directory="web/templates")
 
 
-def _load_groups() -> list[dict[str, Any]]:
-    """Read every adapter's DATA_MAP + _last_seen_raw at request time.
+def _last_seen(runtimes: list[dict[str, Any]], source_name: str) -> dict[str, dict[str, Any]]:
+    """DataMapping.key -> newest sighting across every runtime of one source."""
+    newest: dict[str, dict[str, Any]] = {}
+    for runtime in runtimes:
+        if runtime.get("source_name") != source_name:
+            continue
+        for key, seen in (runtime.get("last_seen") or {}).items():
+            if key not in newest or seen["seen_at"] > newest[key]["seen_at"]:
+                newest[key] = seen
+    return newest
 
-    Returns `[{"source_name": str, "rows": [{"mapping", "last_seen",
-    "detection"}]}]` — the shape the template iterates.
-    """
+
+def _load_groups(runtimes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`[{"source_name", "rows": [{"mapping", "last_seen"}]}]`, read at request time."""
     out: list[dict[str, Any]] = []
-    detection_index = {
-        (r.entity_pattern, r.attribute): r for r in detection.snapshot()
-    }
-
     for source in REGISTRY:
-        source_name = source.source_name
         module = importlib.import_module(source.adapter_module)
-        mappings: list[DataMapping] = list(getattr(module, "DATA_MAP", []))
-        last_seen: dict[str, dict[str, Any]] = dict(getattr(module, "_last_seen_raw", {}))
-        rows: list[dict[str, Any]] = []
-        covered: set[tuple[str, str]] = set()
-        for c in sorted(mappings, key=lambda x: (x.source.kind, x.source.pattern, x.source_field)):
-            key = (c.source.pattern, c.source_field)
-            covered.add(key)
-            rows.append(
-                {
-                    "mapping": c,
-                    "last_seen": last_seen.get(c.key),
-                    "detection": detection_index.get(key),
-                }
-            )
-
-        # Detection-only signals still deserve a row so their unit coverage
-        # is visible alongside the mapped ones.
-        for (ent, attr), rec in sorted(detection_index.items()):
-            if (ent, attr) in covered:
-                continue
-            rows.append({"mapping": None, "last_seen": None, "detection": rec})
-
-        out.append({"source_name": source_name, "rows": rows})
+        mappings: list[DataMapping] = list(getattr(module, "DATA_MAP", {}).values())
+        last_seen = _last_seen(runtimes, source.source_name)
+        out.append(
+            {
+                "source_name": source.source_name,
+                "rows": [
+                    {"mapping": m, "last_seen": last_seen.get(m.key)}
+                    for m in sorted(
+                        mappings, key=lambda m: (m.source.kind, m.source.pattern, m.source_field)
+                    )
+                ],
+            }
+        )
     out.sort(key=lambda g: g["source_name"])
     return out
 
@@ -75,6 +66,7 @@ async def data_sources_page(
 ):
     active_vehicle = await get_active_vehicle(db)
     all_vehicles = await get_all_vehicles(db)
+    runtimes = supervisor.health()
     return templates.TemplateResponse(
         request,
         "admin/data_sources.html",
@@ -82,7 +74,7 @@ async def data_sources_page(
             "active_page": "data_sources",
             "active_vehicle": active_vehicle,
             "all_vehicles": all_vehicles,
-            "groups": _load_groups(),
-            "runtimes": supervisor.health(),
+            "groups": _load_groups(runtimes),
+            "runtimes": runtimes,
         },
     )

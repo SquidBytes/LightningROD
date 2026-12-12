@@ -11,9 +11,15 @@ For feature documentation, see the docs site at
 
 - Home Assistant now records about 20 more readings it already receives, such as ignition, gear, tire pressure, 12 V battery, motor volts and amps, and outside temperature
 - Trips from Home Assistant now pick up Ford's speed, acceleration and deceleration coaching scores
+- The Home Assistant status card warns when the event archive is off, because trips are not recorded without it
 - Added `LR_LOG_LEVEL` to control log verbosity; logs now carry timestamps and one line per Home Assistant event
 
 ### Changed
+
+- Home Assistant now reads three FordPass entities only: Metrics, Events and Energy Transfer Log Entry. Metrics and Events are off by default in the FordPass integration and must be enabled
+- Home Assistant trips are now worked out from the ignition and odometer, so every drive is recorded even when Ford sends no trip summary (#110). This needs the event archive, which is on by default
+- Vehicle position from Home Assistant now comes from the vehicle's own GPS reading and carries the time it was taken
+- Charging session temperatures from Home Assistant are now the readings taken at the start and end of that charge
 
 - Pages without charts load faster because they no longer download the chart library
 - Charts fit the screen on phones and hide their toolbar
@@ -29,10 +35,13 @@ For feature documentation, see the docs site at
 - Renaming or merging a location now updates the name shown on its charging sessions, and picking a location while editing a session shows that location's name
 - Error messages from saves, deletes and uploads now appear as a toast on every page
 - Saving a vehicle whose VIN or device ID already exists now shows an error instead of a success toast
+- The Home Assistant status card now shows when data was last written instead of "Never"
 
 - Fixed location recording stopping after the first GPS reading on SQLite installs
 
 ### Removed
+
+- Removed the Home Assistant "VIN Override", "Unit System" and "Auto-connect on startup" settings, which had no effect; units always follow Home Assistant
 
 ## [0.6.0] - 2026-10-26
 

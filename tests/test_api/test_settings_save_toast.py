@@ -25,7 +25,7 @@ async def test_network_post_renders_ring_and_toast(client, db_session):
     response = await client.post(
         "/settings/networks",
         data={
-            "network_name": "Smoke Net 35-04",
+            "network_name": "Smoke Net",
             "cost_per_kwh": "0.35",
             "color": "#47A8E5",
         },
@@ -83,7 +83,7 @@ async def test_vehicle_post_renders_ring_and_toast(client, db_session):
     response = await client.post(
         "/settings/vehicles",
         data={
-            "display_name": "Smoke EV 35-04",
+            "display_name": "Smoke EV",
             "make": "Ford",
             "model": "Mach-E",
             "year": "2024",
@@ -103,7 +103,7 @@ async def test_ice_vehicle_post_renders_ring_and_toast(client, db_session):
     response = await client.post(
         "/settings/ice-vehicles",
         data={
-            "label": "Smoke ICE 35-04",
+            "label": "Smoke ICE",
             "fuel_efficiency_display": "8.4",
             "tank_capacity_display": "50.0",
             "is_default": "true",
@@ -126,7 +126,7 @@ async def test_location_post_renders_ring_and_toast(client, db_session):
     response = await client.post(
         f"/settings/networks/{net.id}/locations",
         data={
-            "location_name": "Smoke Location 35-04",
+            "location_name": "Smoke Location",
             "location_type": "public",
         },
     )

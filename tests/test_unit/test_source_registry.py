@@ -56,16 +56,11 @@ def test_registry_has_ha_gas_price():
     assert d.secret_fields == frozenset()
 
 
-def test_registry_adapter_module_importable():
-    """Every registered adapter module imports cleanly and exposes Protocol attrs."""
+def test_every_registered_adapter_module_publishes_a_data_map():
     for d in REGISTRY:
         module = importlib.import_module(d.adapter_module)
-        assert hasattr(module, "DATA_MAP"), (
-            f"{d.source_name} missing DATA_MAP"
-        )
-        assert hasattr(module, "process_sample"), (
-            f"{d.source_name} missing process_sample"
-        )
+        assert isinstance(module.DATA_MAP, dict), d.source_name
+        assert all(m.key for m in module.DATA_MAP.values())
 
 
 def test_secret_fields_are_declared_config_keys():
@@ -81,9 +76,6 @@ def test_ha_fordpass_config_validates():
     )
     assert cfg.ha_url == "http://homeassistant.local:8123"  # trailing slash stripped
     assert cfg.ha_token == "secret"
-    assert cfg.ha_unit_system == "auto"
-    assert cfg.ha_auto_connect is True
-    assert cfg.ha_vin_override is None
 
 
 def test_ha_fordpass_config_rejects_empty():
@@ -93,14 +85,20 @@ def test_ha_fordpass_config_rejects_empty():
         HAFordpassConfig.model_validate({"ha_url": "http://x", "ha_token": ""})
 
 
+def test_ha_fordpass_config_is_only_how_to_reach_home_assistant():
+    """The device id comes from the entity id and the units from Home Assistant, never a setting."""
+    assert set(HAFordpassConfig.model_fields) == {"ha_url", "ha_token"}
+
+
 def test_ha_fordpass_config_round_trip():
     cfg = HAFordpassConfig.model_validate(
         {
             "ha_url": "http://x",
             "ha_token": "t",
-            "ha_vin_override": "1FT",
+            # Keys an older version stored are ignored.
             "ha_unit_system": "metric",
             "ha_auto_connect": False,
+            "ha_vin_override": "x",
         }
     )
     assert HAFordpassConfig.model_validate(cfg.model_dump()) == cfg

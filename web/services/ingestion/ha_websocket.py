@@ -21,17 +21,21 @@ from websockets.exceptions import (
     WebSocketException,
 )
 
+from web.services.ingestion.raw_archive import ARCHIVED_PREFIXES
+from web.services.pipeline.context import IngestContext
 from web.services.source_system import SourceSystem
+from web.services.sources.diagnostics import Diagnostics
+from web.services.sources.ford.ha_fordpass.adapter import DATA_MAP
+from web.services.sources.ford.ha_fordpass.entities import parse_entity_id
 
 logger = logging.getLogger("lightningrod.hass")
 
-# Entity prefixes the connect-time catch-up sweep replays. The device tracker
-# belongs here because a parked car can go hours without moving: without it,
-# nothing about vehicle position is recorded until the position next changes.
-# Re-sending it is safe — the sweep replays each entity's original timestamp,
-# so the archive's (entity_id, recorded_at) index drops the repeat, and
-# `dispatch_slug` ignores any id that is not `sensor.fordpass_`.
-CATCHUP_PREFIXES = ("sensor.fordpass_", "device_tracker.fordpass_")
+# The connect-time catch-up sweep sends every archived entity's current state
+# through `_dispatch`, so a state that changed while disconnected (a parked
+# position, the last charge) is not lost. Re-sending is safe: each state keeps
+# its original timestamp, so the archive drops the repeat and the writers land
+# on the row already there. Only the entities the adapter reads write rows.
+CATCHUP_PREFIXES = ARCHIVED_PREFIXES
 
 
 class _AuthInvalid(Exception):
@@ -66,6 +70,7 @@ class HAWebSocketRuntime:
         self._running: bool = False
         self._msg_id: int = 0
         self._ha_config: dict | None = None
+        self._diagnostics = Diagnostics(DATA_MAP)
         self._entity_states: dict[str, dict] = {}
         # Default event handler is the runtime's own dispatch method; tests can
         # override this attribute with a captured-events callback to inspect
@@ -85,8 +90,14 @@ class HAWebSocketRuntime:
 
     @property
     def health(self) -> dict[str, Any]:
-        """Return a copy of the current health metrics."""
-        return dict(self._health)
+        """A copy of the current health metrics, with the last value seen per mapped field."""
+        return {**self._health, "last_seen": self._diagnostics.snapshot()}
+
+    @property
+    def _ctx(self) -> IngestContext:
+        """What a parser is told about this runtime; the unit system is the one the archive records."""
+        unit_system = (self._ha_config or {}).get("unit_system")
+        return IngestContext(self.source_name, self.config_id, unit_system or None)
 
     def _next_msg_id(self) -> int:
         """Increment and return the next message ID."""
@@ -306,22 +317,22 @@ class HAWebSocketRuntime:
     ) -> None:
         """Internal default handler used by the HA frame consumer.
 
-        Production code paths drive every event through ``_dispatch`` so the
-        gas-price / slug fan-out is the only ingestion path. Tests that need
-        to capture frame-level events can override ``self._event_handler``.
+        Production code paths drive every event through ``_dispatch``. Tests
+        that need to capture frame-level events can override
+        ``self._event_handler``.
         """
         await self._dispatch(entity_id, new_state)
 
     async def _dispatch(self, entity_id: str, new_state: dict) -> None:
-        """Per-event fan-out: archive the raw event, gas-price adapter, then slug.
+        """Per-event fan-out: archive the raw event, then gas price or fordpass.
 
         The archive commits in its own session so the raw row survives a parse
-        failure. The gas and slug branches share one session: each rolls back
+        failure. The gas and fordpass branches share one session: each undoes
         its own failure, and the session is committed once.
         """
         from db.engine import AsyncSessionLocal
         from web.services.ingestion.raw_archive import raw_archive
-        from web.services.sources.ford.ha_fordpass.dispatch import dispatch_slug
+        from web.services.sources.ford.ha_fordpass.adapter import process_event
         from web.services.sources.home_assistant.ha_gas_price.adapter import (
             try_handle_event,
         )
@@ -341,6 +352,8 @@ class HAWebSocketRuntime:
 
         branch = "none"
         raised = False
+        observations: list = []
+        ctx = self._ctx
 
         async with AsyncSessionLocal() as db:
             # Gas-price branch — match by configured entity_id, not slug pattern.
@@ -357,28 +370,31 @@ class HAWebSocketRuntime:
                     exc_info=True,
                 )
 
-            # Slug-based ha_fordpass dispatch, then the one commit for either branch.
-            try:
-                if branch == "none" and await dispatch_slug(
-                    entity_id,
-                    new_state,
-                    self._ha_config or {},
-                    db,
-                    config_id=self.config_id,
-                ):
+            if branch == "none":
+                # Never raises: a failure is logged there and comes back as None.
+                parsed = await process_event(entity_id, new_state, ctx, db)
+                raised = raised or parsed is None
+                observations = parsed or []
+                if observations:
                     branch = "fordpass"
+            try:
                 await db.commit()
             except Exception as e:
                 raised = True
+                observations = []
                 await db.rollback()
+                # No traceback: a database error prints its parameters, and
+                # the device id is one of them.
                 logger.error(
-                    "ha_fordpass dispatch or commit error for %s (branch=%s): %s",
-                    entity_id,
+                    "Commit error for %s event (branch=%s): %s",
+                    entity_id.partition(".")[0],
                     branch,
-                    e,
-                    exc_info=True,
+                    type(e).__name__,
                 )
 
+        if observations:
+            self._diagnostics.record(observations, ctx)
+            self._health["last_successful_write"] = datetime.now(UTC).isoformat()
         self._log_event(entity_id, new_state, branch, raised)
 
     def _log_event(
@@ -388,12 +404,11 @@ class HAWebSocketRuntime:
 
         Vehicle entities and handled events log at INFO. Everything else HA
         emits (every light and thermostat on the server) stays at DEBUG.
+        `branch=none` on a vehicle entity means it is archived and not read.
         """
-        from web.services.ingestion.raw_archive import archive_scope
-
-        scope = archive_scope(entity_id)
-        device_id, slug = scope if scope else (None, None)
-        level = logging.INFO if scope or branch != "none" else logging.DEBUG
+        entity = parse_entity_id(entity_id, ARCHIVED_PREFIXES)
+        device_id, slug = (entity.device_id, entity.slug) if entity else (None, None)
+        level = logging.INFO if entity or branch != "none" else logging.DEBUG
         logger.log(
             level,
             "event slug=%s device=%s last_updated=%s branch=%s raised=%s",
@@ -431,17 +446,12 @@ class HAWebSocketRuntime:
                 delay = min(delay * 2, max_delay)
 
     def _detect_vin(self) -> None:
-        """Scan entity IDs for FordPass pattern to auto-detect VIN."""
-        # Deferred import — handlers transitively imports _helpers which
-        # imports the ingestion package; a top-level import here would create
-        # a cycle at module-load time.
-        from web.services.sources.ford.ha_fordpass.handlers import _FORDPASS_ENTITY_RE
-
+        """Take the VIN from the first fordpass sensor Home Assistant lists."""
         for entity_id in self._entity_states:
-            match = _FORDPASS_ENTITY_RE.match(entity_id)
-            if match:
-                self.detected_vin = match.group(1)
-                logger.info("Auto-detected VIN from entity: %s", entity_id)
+            entity = parse_entity_id(entity_id)
+            if entity is not None:
+                self.detected_vin = entity.device_id
+                logger.info("Auto-detected VIN from a fordpass %s entity", entity.slug)
                 return
         logger.debug("No FordPass entities found for VIN detection")
 
@@ -618,8 +628,8 @@ class HAWebSocketRuntime:
         HA return as much history as its recorder retains. Pass an int to cap.
 
         Duplicate prevention:
-          * Charging sessions: reuses the existing +/-30 min +/- 10% energy
-            fuzzy match inside handle_energy_transfer (no changes needed here).
+          * Charging sessions: the session writer matches on start time and
+            energy, so a charge already stored is refreshed, not repeated.
           * Gas readings: uses store_gas_price_reading_if_new which checks
             (entity_id, recorded_at) before inserting.
 

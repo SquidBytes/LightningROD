@@ -48,3 +48,16 @@ async def test_saving_drops_the_writer_settings_cache(client):
     await client.post("/settings/raw-archive", data={"raw_archive_enabled": "on"})
 
     assert raw_archive._settings is None
+
+
+@pytest.mark.parametrize(("enabled", "warned"), [(False, True), (True, False), (None, False)])
+async def test_status_card_warns_when_the_archive_is_off(client, monkeypatch, enabled, warned):
+    """Trips are worked out from archived events; `None` is before the settings are first read."""
+    from web.services.ingestion.raw_archive import raw_archive
+
+    settings = None if enabled is None else {"enabled": enabled, "retention_days": 90}
+    monkeypatch.setattr(raw_archive, "_settings", settings)
+
+    response = await client.get("/settings/hass/status")
+
+    assert ("trips are not recorded" in response.text) is warned

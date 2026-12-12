@@ -19,8 +19,6 @@ from web.services.units.to_metric import to_metric
 from web.util.timestamps import parse_iso, utc
 
 Shape = Literal["number", "text", "json", "json_text"]
-# Units to_metric does not know, all already SI: taken as-is.
-_SI_PASSTHROUGH = {"%", "V", "A", "Nm", "deg/s"}
 
 
 @dataclass(frozen=True)
@@ -117,10 +115,12 @@ TRIP_FIELDS: tuple[MetricField, ...] = (
 )
 
 
-def data_map(source: SourceRef, fields: tuple[MetricField, ...] = FIELDS) -> list[DataMapping]:
+def data_map(
+    source: SourceRef, fields: tuple[MetricField, ...] = FIELDS
+) -> dict[tuple[str, str], DataMapping]:
     """The parser's mappings, attributed to one source."""
-    return [
-        DataMapping(
+    return {
+        (source.pattern, f.metric): DataMapping(
             source=source,
             source_field=f.metric,
             source_unit=f.unit,
@@ -131,7 +131,7 @@ def data_map(source: SourceRef, fields: tuple[MetricField, ...] = FIELDS) -> lis
             wh_autoscale=f.wh_autoscale,
         )
         for f in fields
-    ]
+    }
 
 
 def parse_time(raw: Any) -> datetime | None:
@@ -151,11 +151,6 @@ def _number(value: Any, unit: str) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float, str)):
         # A structured value (e.g. the acceleration vector) is not a scalar.
         return None
-    if unit in _SI_PASSTHROUGH:
-        try:
-            return float(value)
-        except ValueError:
-            return None
     return to_metric(value, unit)
 
 

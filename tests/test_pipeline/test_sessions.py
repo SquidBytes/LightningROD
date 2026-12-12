@@ -9,9 +9,11 @@ from sqlalchemy import select
 
 from db.models.charging_session import EVChargingSession
 from db.models.reference import EVChargerStall, EVLocationLookup
+from tests.factories.battery import BatteryStatusFactory
 from tests.factories.locations import LocationFactory, LocationLookupFactory
 from tests.factories.networks import NetworkFactory
 from tests.factories.sessions import ChargingSessionFactory
+from tests.factories.vehicle_status import VehicleStatusFactory
 from web.services.pipeline.observation import SessionObservation
 from web.services.pipeline.sessions import upsert_session
 from web.util.timestamps import utc
@@ -28,8 +30,10 @@ def _ha(**overrides) -> SessionObservation:
         "session_start_utc": START, "session_end_utc": END, "energy_kwh": 10.0,
         "start_soc": 40.0, "end_soc": 50.0, "charge_type": "AC",
     }
-    name = overrides.pop("location_name", None)
-    return SessionObservation(DEVICE, END, {**values, **overrides}, "ha_fordpass", name)
+    name, network = overrides.pop("location_name", None), overrides.pop("network_name", None)
+    return SessionObservation(
+        DEVICE, END, {**values, **overrides}, "ha_fordpass", name, network, is_source_record=True
+    )
 
 
 def _fcon(**overrides) -> SessionObservation:
@@ -91,18 +95,142 @@ async def test_a_charge_with_different_energy_is_a_separate_session(db_session):
     assert len(await _sessions(db_session)) == 2
 
 
-@pytest.mark.parametrize("make", [_ha, _fcon], ids=["ha", "fcon"])
 @pytest.mark.parametrize("protected_source", ["manual_entry", "csv_import"])
-async def test_manual_and_imported_sessions_are_never_changed(db_session, make, protected_source):
+async def test_an_estimate_that_repeats_a_users_session_is_not_written(db_session, protected_source):
     await ChargingSessionFactory.create(
         db_session, device_id=DEVICE, source_system=protected_source,
         session_start_utc=START + timedelta(minutes=2), energy_kwh=10.0, start_soc=30.0,
     )
 
-    assert await upsert_session(db_session, make()) is None
+    assert await upsert_session(db_session, _fcon()) is None
 
     (session,) = await _sessions(db_session)
     assert (session.source_system, session.start_soc) == (protected_source, 30.0)
+
+
+@pytest.mark.parametrize("protected_source", ["manual_entry", "csv_import"])
+async def test_a_sources_own_record_is_stored_beside_a_users_session_and_flagged(
+    db_session, protected_source
+):
+    """The user's row is never changed; the review queue settles the pair."""
+    theirs = await ChargingSessionFactory.create(
+        db_session, device_id=DEVICE, source_system=protected_source,
+        session_start_utc=START + timedelta(minutes=2), energy_kwh=10.0, start_soc=30.0,
+    )
+
+    ours = await upsert_session(db_session, _ha())
+
+    assert (theirs.source_system, theirs.start_soc, theirs.needs_review) == (protected_source, 30.0, False)
+    assert (ours.duplicate_of_id, ours.needs_review, ours.review_type) == (theirs.id, True, "duplicate")
+    assert len(await _sessions(db_session)) == 2
+
+
+async def test_a_flagged_duplicate_delivered_again_stays_one_flagged_row(db_session):
+    theirs = await ChargingSessionFactory.create(
+        db_session, device_id=DEVICE, source_system="manual_entry",
+        session_start_utc=START, energy_kwh=10.0,
+    )
+
+    await upsert_session(db_session, _ha())
+    ours = await upsert_session(db_session, _ha())
+
+    assert len(await _sessions(db_session)) == 2
+    assert (ours.duplicate_of_id, ours.needs_review) == (theirs.id, True)
+
+
+async def test_the_same_source_reporting_a_charge_a_few_minutes_off_is_one_session(db_session):
+    """Start within 30 minutes and energy within 10% is the same charge, as across sources."""
+    await upsert_session(db_session, _ha())
+    await upsert_session(db_session, _ha(session_start_utc=START + timedelta(minutes=10), energy_kwh=10.3))
+
+    (session,) = await _sessions(db_session)
+    assert (utc(session.session_start_utc), session.energy_kwh) == (START, 10.0)
+
+
+async def test_a_sources_own_record_delivered_again_leaves_the_users_edits_alone(db_session):
+    """A finished charge log never changes, and a reconnect re-sends it."""
+    session = await upsert_session(db_session, _ha())
+    session.energy_kwh, session.start_soc, session.end_soc = 32.0, 35.0, None
+
+    await upsert_session(db_session, _ha())
+
+    (session,) = await _sessions(db_session)
+    assert (session.energy_kwh, session.start_soc, session.end_soc) == (32.0, 35.0, 50.0)
+
+
+async def test_two_short_estimated_charges_minutes_apart_stay_two_sessions(db_session):
+    await upsert_session(db_session, _fcon(energy_kwh=5.0))
+    await upsert_session(
+        db_session, _fcon(session_start_utc=START + timedelta(minutes=20), energy_kwh=5.2)
+    )
+
+    assert sorted(s.energy_kwh for s in await _sessions(db_session)) == [5.0, 5.2]
+
+
+async def test_temperatures_come_from_the_status_rows_nearest_the_charge(db_session):
+    """Never from whatever was read last: a backfilled charge gets its own day's weather."""
+    for at, battery, outside in (
+        (START - timedelta(minutes=4), 18.0, 9.0),
+        (END + timedelta(minutes=2), 27.0, 12.0),
+        (END + timedelta(days=30), 35.0, 30.0),
+    ):
+        await BatteryStatusFactory.create(
+            db_session, device_id=DEVICE, recorded_at=at, hv_battery_temperature=battery,
+        )
+        await VehicleStatusFactory.create(
+            db_session, device_id=DEVICE, recorded_at=at, outside_temperature=outside,
+        )
+
+    await upsert_session(db_session, _ha())
+
+    (session,) = await _sessions(db_session)
+    assert (session.battery_temp_start, session.battery_temp_end) == (18.0, 27.0)
+    assert (session.ambient_temp_start, session.ambient_temp_end) == (9.0, 12.0)
+
+
+async def test_a_charge_with_no_status_rows_near_it_has_no_temperatures(db_session):
+    await BatteryStatusFactory.create(
+        db_session, device_id=DEVICE, recorded_at=START - timedelta(hours=6),
+        hv_battery_temperature=18.0,
+    )
+
+    await upsert_session(db_session, _ha())
+
+    (session,) = await _sessions(db_session)
+    assert (session.battery_temp_start, session.battery_temp_end) == (None, None)
+
+
+async def test_temperatures_the_source_measured_itself_are_kept(db_session):
+    await BatteryStatusFactory.create(
+        db_session, device_id=DEVICE, recorded_at=START, hv_battery_temperature=18.0,
+    )
+
+    await upsert_session(db_session, _fcon(battery_temp_start=21.5))
+
+    (session,) = await _sessions(db_session)
+    assert session.battery_temp_start == 21.5
+
+
+async def test_the_sources_network_tags_the_session_and_a_place_that_has_none(db_session):
+    place = await LocationLookupFactory.create(
+        db_session, latitude=10.0, longitude=20.0, network_id=None, is_verified=False,
+        source_system="ha_fordpass",
+    )
+
+    await upsert_session(db_session, _ha(latitude=10.0, longitude=20.0, network_name="ExampleNet"))
+
+    (session,) = await _sessions(db_session)
+    assert session.network_id is not None
+    assert (session.location_id, place.network_id) == (place.id, session.network_id)
+
+
+async def test_the_sources_own_record_time_is_kept(db_session):
+    logged = END + timedelta(hours=3)
+
+    await upsert_session(db_session, _ha(original_timestamp=logged))
+
+    (session,) = await _sessions(db_session)
+    assert utc(session.original_timestamp) == logged
 
 
 async def test_name_network_and_type_come_from_the_approved_location(db_session):

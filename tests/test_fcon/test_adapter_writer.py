@@ -11,6 +11,8 @@ from db.models.battery_status import EVBatteryStatus
 from db.models.vehicle import EVVehicle
 from db.models.vehicle_status import EVVehicleStatus
 from tests.test_fcon.payloads import telemetry
+from web.services.pipeline.context import IngestContext
+from web.services.sources.diagnostics import Diagnostics
 from web.services.sources.ford.fcon import adapter
 
 pytestmark = pytest.mark.db
@@ -76,11 +78,15 @@ async def test_garage_names_the_vehicle(db_session):
     assert vehicle.source_system == "fcon"
 
 
-async def test_last_seen_feeds_admin_page(db_session):
-    adapter._last_seen_raw.clear()
-    await adapter.process_sample("telemetry", telemetry(), db_session)
-    key = next(m.key for m in adapter.DATA_MAP if m.source_field == "xevBatteryRange")
-    assert adapter._last_seen_raw[key]["value"] == 272.5
+async def test_returned_observations_feed_the_admin_page(db_session):
+    """The runtime records what process_sample returns; nothing is kept in the adapter."""
+    ctx = IngestContext("fcon", 1)
+    observations = await adapter.process_sample("telemetry", telemetry(), db_session, ctx)
+    diagnostics = Diagnostics(adapter.DATA_MAP)
+    diagnostics.record(observations, ctx)
+    key = adapter.DATA_MAP[("telemetry", "xevBatteryRange")].key
+    seen = diagnostics.snapshot()[key]
+    assert (seen["value"], seen["unit"], seen["converted"]) == (272.5, "km", 272.5)
     assert key.startswith("http_endpoint|telemetry|")
 
 

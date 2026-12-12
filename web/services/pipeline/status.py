@@ -3,19 +3,46 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import InstrumentedAttribute
 
 from db.models.battery_status import EVBatteryStatus
 from db.models.vehicle_status import EVVehicleStatus
 from web.services.pipeline.observation import INGEST_SCHEMA_VERSION, Observation
+from web.util.timestamps import utc
 
 BATTERY = EVBatteryStatus.__tablename__
 VEHICLE = EVVehicleStatus.__tablename__
 _MODELS: dict[str, Any] = {BATTERY: EVBatteryStatus, VEHICLE: EVVehicleStatus}
+
+
+# A reading further than this from an instant says nothing about it.
+NEAREST_WINDOW = timedelta(minutes=30)
+
+
+async def nearest_reading(
+    db: AsyncSession, column: InstrumentedAttribute, device_id: str, at: datetime
+) -> float | None:
+    """The status column's value closest to `at`, from any source; None if none is near."""
+    model = column.class_
+    rows = (
+        await db.execute(
+            select(model.recorded_at, column).where(
+                model.device_id == device_id,
+                column.isnot(None),
+                model.recorded_at >= at - NEAREST_WINDOW,
+                model.recorded_at <= at + NEAREST_WINDOW,
+            )
+        )
+    ).all()
+    if not rows:
+        return None
+    # Picked in Python: epoch arithmetic in SQL differs between PostgreSQL and SQLite.
+    return min(rows, key=lambda r: abs(utc(r[0]) - utc(at)))[1]
 
 
 async def _clamp_odometer(

@@ -104,6 +104,7 @@ A data source translates one provider's payloads into LightningROD's own shapes.
 web/services/
   pipeline/                 shared, knows no manufacturer
     observation.py          the shapes a source hands over
+    context.py              what a parser is told about its runtime
     status.py               battery and vehicle rows
     location.py             GPS fixes
     trips.py                trips: dedup, merge, manual rows protected
@@ -111,11 +112,14 @@ web/services/
     derive.py               a trip or a charge from a series of samples
   sources/
     base.py, registry.py    what every source provides; the list of sources
+    diagnostics.py          the last value each runtime saw per mapped field
     ford/
       metrics.py            reads Ford's `metrics` format (shared by both)
       samples.py            Ford readings as pipeline samples and GPS fixes
+      trips.py              a trip from the samples of one drive (shared by both)
+      history.py            reads a source's raw archive back to the last boundary
       fcon/                 FordConnect: OAuth, polling, config
-      ha_fordpass/          Home Assistant FordPass: events, config
+      ha_fordpass/          Home Assistant FordPass: entities, parser, adapter, config
     home_assistant/
       ha_gas_price/         not a vehicle, so not under a manufacturer
 ```
@@ -124,39 +128,49 @@ To add a manufacturer, create `sources/<maker>/` with one folder per way of conn
 
 ## Home Assistant Ingestion Architecture
 
-HA data flows through a layered pipeline. The entry point is the `ha_fordpass` adapter (`web/services/sources/ford/ha_fordpass/adapter.py`), which owns `DATA_MAP` — a registry of every known HA entity/attribute pair with its declared source unit, destination DB column, and conversion rule. `hass_processor.py` dispatches raw `state_changed` events to this adapter; it no longer contains any unit-conversion logic of its own.
+Three FordPass entities are read. Each carries a Ford payload that the ha-fordpass integration passes through unchanged:
+
+| Entity | Carries | Becomes |
+|---|---|---|
+| `metrics` | Ford's raw metrics, each value with its own `updateTime` | battery and vehicle status rows, GPS fixes, trips, regen and coaching scores |
+| `events` | Ford's trip record | exact distance, energy, times and temperatures on a trip already stored |
+| `energytransferlogentry` | Ford's log of the last finished charge | charging sessions |
+
+Every other FordPass entity repeats a value that `metrics` already holds. They are archived and not read.
 
 ```
 HA WebSocket
     |
-hass_client.py   (WebSocket connection, reconnect, backfill)
+ingestion/ha_websocket.py      connection, reconnect, catch-up sweep
     |
-hass_processor.py  (event dispatch)
+ingestion/raw_archive.py       every FordPass event, stored verbatim, in its own commit
     |
-ha_fordpass adapter (DATA_MAP, field extraction)
+ha_fordpass/parser.py          one state -> observations. No database, no clock, no module state
     |
-Unit Detection Layer (web/services/units/)
+ha_fordpass/adapter.py         process_event(): hands the observations to pipeline/
     |
-to_metric()    (pure unit conversion)
-    |
-SQLAlchemy ORM  (ev_charging_session, ev_trip_metrics, ev_battery_status, ...)
+pipeline/                      status, trips, sessions, location (shared with FordConnect)
 ```
 
-### Unit Detection Layer
+Things that are true by construction:
 
-`web/services/units/detection.py` resolves the source unit for every HA signal at ingestion time using a five-method priority chain:
+- **Time comes from the payload.** A row's `recorded_at` is the newest `updateTime` among its own values, a trip ends at ignition-off, a session at the end of the charge. No writer reads the clock, so replaying an old event lands on the row it made the first time.
+- **Trips are folded from `metrics`.** When an ignition-off reading arrives, the adapter reads the drive's `metrics` states back from the archive and folds them into one trip, exactly as FordConnect does from its own archive. Ford refreshes its trip record for only some drives, so the `events` record adds detail to a trip and never creates one. Turning the event archive off therefore turns Home Assistant trips off.
+- **Nothing is held in memory.** Each runtime builds one `IngestContext` (source, config id, Home Assistant's unit system) and passes it to every parse. Two connections to the same vehicle cannot collide.
+- **The adapter never raises into the socket loop.** A failed event is rolled back to a savepoint and logged with the last four characters of the device id.
 
-1. **`declared`** — the signal appears in `DATA_MAP` with an explicit `source_unit`.
-2. **`read_time_uom`** — the event's `new_state.attributes.unit_of_measurement` is present and type-compatible.
-3. **`device_class_ha_config`** — inferred from the entity's `device_class` combined with the HA instance's `unit_system` setting.
-4. **`cross_reference`** — ratio-matched against a known-metric canonical value from a paired source seen within the last 5 minutes (e.g. `xev-key-off-trip-segment-data.distance_traveled` in km cross-referenced with `tripDistanceTraveled`).
-5. **`unknown`** — no signal resolved; the field is skipped and the reason is recorded for the Data Sources diagnostic page.
+### Units
 
-Results are stored in an in-memory module-level cache (no DB persistence). The cache survives for the process lifetime and is visible at `/admin/data-sources`.
+Units are declared on the mapping row and never inferred. `web/services/units/` is four small files:
 
-### `to_metric()` Conversion
+- `data_map.py`: `DataMapping`, one row per source field: its unit, its column, and two flags.
+- `resolve.py`: `resolve_unit(mapping, ctx)`. A row flagged `ha_unit_system_converted` is read in Home Assistant's unit system (`ctx.unit_system`); every other row is read in its declared `source_unit`. One field is flagged today: `energytransferlogentry.plugDetails.totalDistanceAdded`.
+- `to_metric.py`: the conversion table (`mi`, `mph`, `degF`, `Wh`, `W`; SI units pass through). An unknown unit raises `UnknownSourceUnit`.
+- `families.py`: which unit each Home Assistant unit system uses for distance, speed and temperature.
 
-`web/services/units/to_metric.py` is a pure function that converts a raw value from a declared `source_unit` to the canonical metric unit. It raises `UnknownSourceUnit` rather than silently guessing, so bad inputs surface immediately in logs. Supported conversions: `mi → km`, `mph → km/h`, `degF → degC`, `Wh → kWh`; metric inputs (`km`, `kmh`, `degC`, `kWh`, `s`) pass through unchanged.
+`wh_autoscale` is the one judgement call: battery capacity arrives as Wh on some firmware and kWh on others, so the shared Ford parser treats a value of 1000 or more as Wh.
+
+A value whose unit cannot be resolved is dropped, not guessed. `/admin/data-sources` shows it with a "no unit" badge next to the last value seen for every mapped field; those sightings live on each runtime (`health["last_seen"]`), not in a module.
 
 ## Key Patterns
 

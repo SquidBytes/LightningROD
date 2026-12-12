@@ -9,6 +9,7 @@ from sqlalchemy import select
 
 from db.models.charging_session import EVChargingSession
 from tests.test_fcon.payloads import telemetry
+from web.services.pipeline.context import IngestContext
 from web.services.pipeline.derive import ChargeSample, derive_session
 from web.services.sources.ford.fcon import adapter
 from web.services.sources.ford.fcon.charge_sessions import schedule_location_name
@@ -17,6 +18,7 @@ from web.services.sources.ford.samples import charge_sample
 
 T0 = datetime(2026, 8, 24, 20, 0, tzinfo=UTC)
 DEVICE = "your_vin_000000001"
+FCON = IngestContext("fcon", 1)
 ACTUAL = {"location": {"lat": 10.0, "lon": 20.0}, "gpsDimension": "DIM_3D", "gpsCoordinateMethod": "ACTUAL"}
 INFERRED = {"location": {"lat": 11.0, "lon": 21.0}, "gpsDimension": "NONE", "gpsCoordinateMethod": "INFERRED"}
 
@@ -142,7 +144,7 @@ async def _feed(db, payloads: list[dict], schedules: dict | None = None):
         await archive.store(db, 1, "charge-schedules", schedules, T0)
     for p in payloads:
         if await archive.store(db, 1, "telemetry", p, T0):
-            await adapter.process_sample("telemetry", p, db, {"config_id": 1})
+            await adapter.process_sample("telemetry", p, db, FCON)
     await db.commit()
 
 
@@ -177,7 +179,7 @@ async def test_unplug_writes_one_session_with_schedule_name(db_session):
 async def test_reparse_does_not_duplicate(db_session):
     await _feed(db_session, _charge_payloads())
     # Parse the unplug again, as a re-parse after a mapping fix would.
-    await adapter.process_sample("telemetry", _charge_payloads()[3], db_session, {"config_id": 1})
+    await adapter.process_sample("telemetry", _charge_payloads()[3], db_session, FCON)
     await db_session.commit()
     count = len((await db_session.execute(
         select(EVChargingSession.id).where(EVChargingSession.device_id == DEVICE)

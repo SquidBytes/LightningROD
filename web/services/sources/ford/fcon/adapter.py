@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from web.services.pipeline.context import IngestContext
 from web.services.pipeline.location import record_position
@@ -13,7 +14,6 @@ from web.services.sources.ford.fcon.charge_sessions import record_session_if_end
 from web.services.sources.ford.fcon.garage import fill_battery, record_garage
 from web.services.sources.ford.fcon.identity import SOURCE_SYSTEM, device_id_of
 from web.services.sources.ford.fcon.trips import record_trip_if_ended
-from web.services.sources.ford.last_seen import record_last_seen
 from web.services.sources.ford.metrics import data_map, parse_metrics
 from web.services.sources.ford.samples import position_observation
 from web.services.units.data_map import DataMapping, SourceKind, SourceRef
@@ -22,8 +22,7 @@ from web.services.vehicles.auto_create import ensure_vehicle
 logger = logging.getLogger("lightningrod.sources.fcon")
 
 TELEMETRY = SourceRef("telemetry", SourceKind.HTTP_ENDPOINT)
-DATA_MAP: list[DataMapping] = data_map(TELEMETRY)
-_last_seen_raw: dict[str, dict[str, Any]] = {}
+DATA_MAP: dict[tuple[str, str], DataMapping] = data_map(TELEMETRY)
 
 
 def parse_telemetry(payload: dict, ctx: IngestContext) -> list[Observation]:
@@ -32,22 +31,24 @@ def parse_telemetry(payload: dict, ctx: IngestContext) -> list[Observation]:
     if device_id is None:
         return []
     rows = parse_metrics(payload.get("metrics") or {})
-    record_last_seen(_last_seen_raw, DATA_MAP, rows)
-    return [Observation(device_id, r.table, r.recorded_at, r.values, ctx.source_system) for r in rows]
+    return [
+        Observation(device_id, r.table, r.recorded_at, r.values, ctx.source_system, r.raw)
+        for r in rows
+    ]
 
 
 async def process_sample(
-    source_ref: str, payload: dict, db: Any, source_config: dict | None = None
-) -> None:
-    """Parse one endpoint response; `source_ref` is the endpoint name."""
-    ctx, device_id = IngestContext.from_config(SOURCE_SYSTEM, source_config), device_id_of(payload)
-    if source_ref == "garage" and device_id is not None:
+    endpoint: str, payload: dict, db: AsyncSession, ctx: IngestContext = IngestContext(SOURCE_SYSTEM)
+) -> list[Observation]:
+    """Parse one endpoint response and write it; returns the status observations."""
+    device_id = device_id_of(payload)
+    if endpoint == "garage" and device_id is not None:
         await record_garage(db, device_id, payload)
-    if source_ref != "telemetry":
-        return
+    if endpoint != "telemetry":
+        return []
     if device_id is None:
         logger.warning("fcon telemetry without a vin; skipped")
-        return
+        return []
     vehicle = await ensure_vehicle(db, device_id, source_system=SOURCE_SYSTEM, vin=payload.get("vin"))
     observations = parse_telemetry(payload, ctx)
     capacity = next((c for o in observations if (c := o.values.get("hv_battery_capacity"))), None)
@@ -58,3 +59,4 @@ async def process_sample(
     await record_position(db, position_observation(device_id, metrics, SOURCE_SYSTEM))
     await record_session_if_ended(db, device_id, payload, ctx.config_id)
     await record_trip_if_ended(db, device_id, payload)
+    return observations

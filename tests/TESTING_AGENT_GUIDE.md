@@ -169,7 +169,6 @@ def make_your_event(**overrides):
 ```
 
 2. Add ingestion test to `tests/test_ha_sim/test_ingestion.py`
-3. If the processor caches state, add cleanup to `clear_processor_state` in `tests/test_ha_sim/conftest.py`
 
 ### New pure function / utility
 
@@ -191,7 +190,7 @@ def test_my_function():
 | `reset_factories`    | function | `tests/conftest.py`             | Autouse — resets factory RNG seed + counter |
 | `client`             | function | `tests/test_api/conftest.py`    | httpx.AsyncClient bound to test app         |
 | `ha_simulator`       | function | `tests/test_ha_sim/conftest.py` | Running HASimulator instance                |
-| `clear_processor_state` | function | `tests/test_ha_sim/conftest.py` | Autouse — clears hass_processor caches   |
+| `reset_raw_archive` | function | `tests/test_ha_sim/conftest.py` | Autouse — resets the raw archive's caches |
 | `cost_scenario`      | function | `tests/test_queries/conftest.py`| (vehicle, expected_dict) for cost tests     |
 | `battery_scenario`   | function | `tests/test_queries/conftest.py`| (vehicle, expected_dict) for battery tests  |
 | `energy_scenario`    | function | `tests/test_queries/conftest.py`| (vehicle, expected_dict) for energy tests   |
@@ -216,7 +215,7 @@ All factories accept `**overrides` — pass any model field as a keyword argumen
 
 - **Never commit PII** — use `TESTVIN`, `Test Vehicle`, placeholder addresses. See CLAUDE.md.
 - **Port 5433** — test DB runs on 5433, not 5432. If tests can't connect, check the container is running.
-- **Module-level state** — `hass_processor` caches values between calls. The `clear_processor_state` fixture handles this for `test_ha_sim/`. If you see cross-test leakage elsewhere, check for module-level dicts/variables.
+- **Module-level state** — ingestion keeps none; the `reset_raw_archive` fixture resets the raw archive's settings cache for `test_ha_sim/`. If you see cross-test leakage, check for module-level dicts/variables.
 - **Alembic runs once** — migrations apply at module load. If you add a new migration, restart the test run (or stop/start the test DB container to reset).
 - **Factory counter resets per test** — IDs like `TEST_VIN_001` repeat across tests. This is fine because each test has its own transaction. But don't rely on globally unique factory IDs within a single test session.
 - **Scenario expected values are hardcoded** — if you change scenario fixture data, update the expected dict to match. The whole point is exact value assertions.

@@ -31,19 +31,20 @@ Go to **Settings > Home Assistant** to configure the connection.
 |-------|-------------|
 | HA URL | Full URL to your Home Assistant instance (e.g., `http://homeassistant.local:8123`) |
 | Access Token | Long-lived access token (displayed masked after saving) |
-| VIN Override | Optional override for the auto-detected VIN |
-| Unit System | Auto-detect (default), Metric, or Imperial |
-| Auto-connect | Connect automatically when the app starts (default: on) |
 
 After saving, LightningROD connects to Home Assistant, authenticates, and starts receiving events.
 
 ### VIN Auto-Detection
 
-LightningROD automatically detects your vehicle's VIN by looking for FordPass entity IDs that match `sensor.fordpass_{vin}_*`. The detected VIN appears in the connection status area. Use VIN Override if the wrong vehicle is picked.
+LightningROD automatically detects your vehicle's VIN by looking for FordPass entity IDs that match `sensor.fordpass_{vin}_*`. The detected VIN appears in the connection status area.
 
 ### Unit System
 
-LightningROD checks Home Assistant to see whether your instance uses metric or imperial units. Values are stored in metric and converted back for display. You can override the detected unit system if needed.
+LightningROD reads Home Assistant's own unit setting; there is nothing to configure. Values are stored in metric and converted back for display.
+
+### Event archive
+
+Trips are worked out from the archived Metrics events, so the event archive must stay on (it is on by default). The status card shows a warning when it is off.
 
 ## Connection Status
 
@@ -72,7 +73,7 @@ The status section below the configuration form shows live connection informatio
 1. LightningROD opens a persistent WebSocket connection to Home Assistant
 2. On connect, it fetches a full snapshot of all entities
 3. It subscribes to `state_changed` events for ongoing updates
-4. Incoming sensor events are routed to the right handlers
+4. Incoming events from the Metrics, Events and Energy Transfer Log Entry sensors are read and stored
 
 ### Reconnection
 

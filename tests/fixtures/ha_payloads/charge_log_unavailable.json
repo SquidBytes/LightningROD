@@ -1,0 +1,10 @@
+{
+  "entity_id": "sensor.fordpass_YOUR_VIN_energytransferlogentry",
+  "state": "unavailable",
+  "attributes": {
+    "icon": "mdi:ev-station",
+    "friendly_name": "fordpass YOUR_VIN Energy Transfer Log Entry"
+  },
+  "last_changed": "2025-11-28T09:00:00+00:00",
+  "last_updated": "2025-11-28T09:00:00+00:00"
+}

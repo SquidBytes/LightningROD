@@ -13,8 +13,8 @@ from sqlalchemy import event, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models.trip_metrics import EVTripMetrics
-from web.services.pipeline.observation import Observation
-from web.services.pipeline.trips import enrich_newest_trip, is_same_drive
+from web.services.pipeline.context import IngestContext
+from web.services.pipeline.trips import is_same_drive
 from web.services.repair.base import (
     DEFAULT_PREVIEW_LIMIT,
     RepairDiff,
@@ -24,16 +24,9 @@ from web.services.repair.base import (
     RepairResult,
     rollback_session,
 )
-from web.services.repair.replay_core import (
-    SENTINEL_CONFIG_ID,
-    UNIT_SENSITIVE_SUFFIXES,
-    ArchivedEvent,
-    purge_pending_state,
-    replay_events,
-)
+from web.services.repair.replay_core import ArchivedEvent, replay_events
 from web.services.repair.snapshot import deserialize_row, serialize_row
 from web.services.source_system import INGESTED, SourceSystem
-from web.services.sources.ford.metrics import parse_trip_enrichment
 from web.util.timestamps import parse_iso, utc
 
 logger = logging.getLogger("lightningrod.repair.recorder_replay")
@@ -55,7 +48,7 @@ def _state_ts(state: dict) -> datetime | None:
 class _StateAttribution:
     """Records which replayed state wrote each trip row, for preview evidence.
 
-    Handlers flush mid-replay, so the pending sets are gone by the time a
+    The writers flush mid-replay, so the pending sets are gone by the time a
     dispatch returns; a flush listener is the only place they can still be
     read. `after_flush` is the hook rather than
     `before_flush` because a recovered trip has no primary key to key on until
@@ -94,20 +87,19 @@ class _StateAttribution:
 class RecorderReplay(RepairOperation):
     """Replay trip-entity history from HA's recorder through live ingestion.
 
-    Replay touches ONLY ev_trip_metrics: metrics states route straight to
-    the trip regen backfill (never the battery-status writer) and elveh
-    pending state is purged unflushed, so no EVBatteryStatus/EVVehicleStatus
-    rows are ever written. Battery/vehicle status history recovery is
-    explicitly out of scope — the snapshot/restore model doesn't cover it.
+    Replay touches ONLY ev_trip_metrics: each state goes through the adapter
+    with `trips_only`, so no status, position or session row is written.
+    Those tables are out of scope; the snapshot/restore model doesn't cover
+    them.
 
-    Apply-session semantics: handlers only flush, so the caller's commit
+    Apply-session semantics: the writers only flush, so the caller's commit
     persists the snapshot and the replayed rows together. Replay is
     idempotent — a rerun converges to the same state. Dry-run runs the same
     replay inside `rollback_session`.
 
-    Dedup safety: deterministic trip_ids (uuid5 of device|tripUpdateTime)
-    plus the `around=event-ts` predicate match mean replayed states enrich
-    existing rows rather than duplicating them.
+    Dedup safety: a trip's id is fixed by its drive (its start for one folded
+    from `metrics`, its own time for Ford's record), and a record only ever
+    joins the trip already stored for its drive.
     """
 
     # FordConnect trips are in scope too: a replayed HA trip merges into the
@@ -118,17 +110,17 @@ class RecorderReplay(RepairOperation):
     display_name = "Recorder history replay"
     description = (
         "Replays trip-related sensor history from Home Assistant's recorder "
-        "through the ingestion pipeline, filling missing trip fields and "
-        "recovering trips that were never ingested."
+        "through the ingestion pipeline, filling missing fields on trips "
+        "already stored."
     )
     model = EVTripMetrics
     # Where replayed states came from; shown as preview evidence.
     source_label = "Home Assistant recorder history"
 
-    TRIP_ENTITY_SUFFIXES = ("events", "metrics", "elveh")
+    # `metrics` first on a tie: a trip must exist before Ford's record joins it.
+    TRIP_ENTITY_SUFFIXES = ("metrics", "events")
     # What makes a replayed trip recognisable when only a few fields changed.
     IDENTITY_FIELDS = ("trip_id", "start_time", "end_time", "distance")
-    UNIT_SENSITIVE_SUFFIXES = UNIT_SENSITIVE_SUFFIXES
     ENRICHABLE_FIELDS = (
         "duration",
         "start_time",
@@ -320,8 +312,7 @@ class RecorderReplay(RepairOperation):
         unselected or skipped groups are reverted (updates) or deleted
         (recovered inserts) after the fact.
         """
-        from web.services.sources.ford.ha_fordpass import adapter
-        from web.services.sources.ford.ha_fordpass.dispatch import dispatch_slug
+        from web.services.sources.ford.ha_fordpass.adapter import ingest_event
 
         details: dict[str, Any] = {
             "states_replayed": 0,
@@ -330,7 +321,6 @@ class RecorderReplay(RepairOperation):
             "duplicates_skipped": 0,
             "protected_reverted": 0,
             "rows_changed": 0,
-            "skipped_unknown_units": 0,
             "filled": {},
         }
         runtime = self._get_runtime()
@@ -348,28 +338,8 @@ class RecorderReplay(RepairOperation):
         # invariant is enforced here by reverting protected rows afterward.
         before = {row.id: serialize_row(row) for row in before_rows}
 
-        async def _dispatch(event: ArchivedEvent, ha_config: dict, session) -> None:
-            if event.entity_id.endswith("_metrics"):
-                # Only the trip regen matters here; the status rows a full
-                # dispatch would write are not this operation's business.
-                device_id = adapter._device_id_from_entity(event.entity_id) or "unknown"
-                row = parse_trip_enrichment(event.payload.get("attributes") or {})
-                if row is not None:
-                    await enrich_newest_trip(
-                        session,
-                        Observation(
-                            device_id, row.table, row.recorded_at, row.values,
-                            SourceSystem.HA_FORDPASS,
-                        ),
-                    )
-            else:
-                await dispatch_slug(
-                    event.entity_id,
-                    event.payload,
-                    ha_config,
-                    session,
-                    config_id=SENTINEL_CONFIG_ID,
-                )
+        async def _dispatch(event: ArchivedEvent, ctx: IngestContext, session) -> None:
+            await ingest_event(event.entity_id, event.payload, ctx, session, trips_only=True)
 
         attribution = _StateAttribution(db)
         with attribution:
@@ -385,10 +355,6 @@ class RecorderReplay(RepairOperation):
             )
         details["states_replayed"] = stats.replayed
         details["errors"] = stats.errors
-        details["skipped_unknown_units"] = stats.skipped_unknown_units
-        # Purge sentinel pending state WITHOUT flushing: replay must never
-        # write EVVehicleStatus/EVBatteryStatus rows (trips-only scope).
-        purge_pending_state(SENTINEL_CONFIG_ID)
 
         await db.flush()
 

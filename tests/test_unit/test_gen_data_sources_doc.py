@@ -18,7 +18,7 @@ def _sample_groups():
                 db_table="ev_battery_status",
                 db_column="hv_battery_range",
                 db_unit="km",
-                notes="D-B1 canonical source",
+                notes="Always km",
             ),
         ]),
     ]

@@ -37,11 +37,8 @@ class DataMapping:
     # Home Assistant converts these fields before emitting them, so the
     # effective source unit is the user's HA unit system, not `source_unit`.
     ha_unit_system_converted: bool = False
-    # Read from the entity's own state, which HA has already converted into
-    # the display unit it stamps on the event — resolve the unit per event.
-    read_time_uom: bool = False
-    # ha-fordpass versions disagree on capacity scale (raw Wh vs already-kWh);
-    # when True and source_unit is Wh, |value| < 1000 is treated as kWh.
+    # Capacity arrives as Wh on some firmware and kWh on others; the parser
+    # decides by magnitude.
     wh_autoscale: bool = False
 
     @property

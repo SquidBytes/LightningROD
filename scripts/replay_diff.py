@@ -6,8 +6,9 @@ Usage:
     uv run python scripts/replay_diff.py --since 2026-11-01 --scratch-url sqlite+aiosqlite:///tmp/replay.db
 
 The live database (DATABASE_URL) is only read. The scratch database gets the
-migrations, then every archived event in the window is replayed through the
-ingestion entry point under the unit system recorded alongside it. The five
+migrations, then every archived event in the window is copied into it and
+replayed through the ingestion entry point under the unit system recorded
+alongside it. The five
 derived tables are then compared: row counts, rows present on one side only,
 and column values on matched rows. Exit status is 0 when nothing differs,
 1 when something does, 2 on a setup error.
@@ -52,12 +53,9 @@ from db.models.location import EVLocation  # noqa: E402
 from db.models.raw_event import HARawEvent  # noqa: E402
 from db.models.trip_metrics import EVTripMetrics  # noqa: E402
 from db.models.vehicle_status import EVVehicleStatus  # noqa: E402
-from web.services.repair.replay_core import (  # noqa: E402
-    ReplayStats,
-    replay_archive,
-    short_device,
-)
+from web.services.repair.replay_core import ReplayStats, replay_archive  # noqa: E402
 from web.services.source_system import SourceSystem  # noqa: E402
+from web.util.device_ids import short_device  # noqa: E402
 from web.util.timestamps import parse_iso, utc  # noqa: E402
 
 REPLAY_SOURCE_SYSTEM = SourceSystem.HA_FORDPASS
@@ -422,10 +420,7 @@ def render_text(report: RunReport, *, examples: int) -> str:
     out.append(f"devices     {', '.join(report.devices) or '(none in archive)'}")
     out.append(f"scratch     {report.scratch_url}")
     r = report.replay
-    out.append(
-        f"replayed    {r.replayed} events, {r.skipped_unknown_units} skipped "
-        f"(no unit system), {r.errors} errors"
-    )
+    out.append(f"replayed    {r.replayed} events, {r.errors} errors")
     out.append(f"tolerance   {report.tolerance} on numeric columns")
     for f in r.failures:
         out.append(f"error       {f.slug} {f.exception} x{f.count}: {f.example}")
@@ -443,11 +438,6 @@ def render_text(report: RunReport, *, examples: int) -> str:
                 f"  {t.window_column}: live {live_span[0]} .. {live_span[1]}; "
                 f"scratch {scratch_span[0]} .. {scratch_span[1]}"
             )
-            if scratch_span[1] and scratch_span[1] > report.until:
-                out.append(
-                    f"  note: scratch {t.window_column} lies after the window; "
-                    "these rows were stamped at replay time, not reading time"
-                )
         if t.ignored_columns:
             out.append(f"  ignored columns: {', '.join(t.ignored_columns)}")
         for label, keys in (
@@ -512,8 +502,15 @@ async def run(
             )
 
         async with AsyncSession(scratch_engine, expire_on_commit=False) as scratch:
+            # Trips are folded from archived samples, so the scratch database
+            # gets its own copy of each event as it is replayed.
             stats = await replay_archive(
-                live_sessions, scratch, since=since, until=until, device_id=device
+                live_sessions,
+                scratch,
+                since=since,
+                until=until,
+                device_id=device,
+                copy_archive=True,
             )
             await scratch.commit()
 
@@ -532,10 +529,10 @@ async def run(
                     devices=devices,
                     sources=sources,
                 )
-                # The scratch holds only the replayed window, and today's path
-                # stamps status and location rows at replay time (after
-                # `until`), so it is read whole and the drift is reported.
-                scratch_rows = await load_rows(scratch, spec)
+                # Rows carry the time of the reading, which can precede the
+                # event that delivered it (a charge that began before the
+                # window), so both sides are held to the same window.
+                scratch_rows = await load_rows(scratch, spec, since=since, until=until)
                 tables.append(
                     diff_rows(name, spec, live_rows, scratch_rows, tolerance=tolerance)
                 )

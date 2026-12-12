@@ -74,8 +74,5 @@ Settings configured through the web UI at `/settings`:
 | Gas price sensor IDs | `app_settings` | HA entity IDs used for gas price ingestion |
 | HA URL | `data_source_configs` | Home Assistant instance URL |
 | HA Access Token | `data_source_configs` | Long-lived access token for HA WebSocket, encrypted when `LR_SECRET_KEY` is set |
-| HA VIN Override | `app_settings` | Override auto-detected vehicle VIN |
-| HA Unit System | `app_settings` | Auto-detect, metric, or imperial |
-| HA Auto-connect | `app_settings` | Connect to HA automatically on startup |
 
 These are managed at `/settings` and stored in the database.
