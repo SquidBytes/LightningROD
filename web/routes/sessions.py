@@ -37,8 +37,14 @@ from web.queries.vehicles import (
     get_active_vehicle,
     get_all_vehicles,
 )
+from web.services.form_changes import changed_fields
+from web.services.pipeline.edited import mark_edited
 from web.services.source_system import SourceSystem
-from web.unit_system import parse_user_local_to_utc, to_metric_distance
+from web.unit_system import (
+    convert_distance,
+    parse_user_local_to_utc,
+    to_metric_distance,
+)
 from web.util.htmx import error_response
 from web.util.timestamps import utc
 
@@ -47,6 +53,21 @@ templates = Jinja2Templates(directory="web/templates")
 
 VALID_LOCATION_TYPES = {"home", "work", "public", "retail", "destination", "highway", "other"}
 VALID_CHARGE_TYPES = {"AC", "DC"}
+
+# Session columns the edit forms write straight from what the user typed.
+USER_EDITABLE = (
+    "cost", "location_name", "location_type", "charge_type", "charge_duration_seconds",
+    "energy_kwh", "session_start_utc", "session_end_utc", "max_power", "min_power",
+    "charging_kw", "charging_voltage", "charging_amperage", "start_soc", "end_soc",
+    "distance_added", "plugged_in_duration_seconds", "location_id", "plug_status",
+    "charging_status", "network_id", "is_free", "evse_voltage", "evse_amperage", "evse_kw",
+    "evse_energy_kwh", "evse_max_power_kw", "charger_rated_kw", "stall_id", "device_id",
+)
+# Durations are stored in seconds and edited in minutes.
+SHOWN_IN_MINUTES = {
+    "charge_duration_seconds": ("charge_duration_minutes", lambda seconds: seconds / 60),
+    "plugged_in_duration_seconds": ("plugged_in_duration_minutes", lambda seconds: seconds / 60),
+}
 
 
 VALID_PER_PAGE = {25, 50, 100}
@@ -368,24 +389,25 @@ async def bulk_update_sessions(
 
     updated = 0
     for s in bulk_sessions:
-        changed = False
+        fields_set: list[str] = []
         if bulk_network_id is not None and bulk_network_id != "":
             s.network_id = int(bulk_network_id) if bulk_network_id != "clear" else None
-            changed = True
+            fields_set.append("network_id")
         if bulk_charge_type is not None and bulk_charge_type != "":
             s.charge_type = bulk_charge_type if bulk_charge_type != "clear" else None
-            changed = True
+            fields_set.append("charge_type")
         if bulk_location_id is not None and bulk_location_id != "":
             s.location_id = int(bulk_location_id) if bulk_location_id != "clear" else None
-            changed = True
+            fields_set.append("location_id")
         if bulk_location_name is not None and bulk_location_name != "":
             s.location_name = bulk_location_name if bulk_location_name != "clear" else None
-            changed = True
+            fields_set.append("location_name")
         if bulk_cost_str is not None and bulk_cost_str != "":
             s.cost = to_cents(to_money(bulk_cost_str))
             s.cost_source = "manual"
-            changed = True
-        if changed:
+            fields_set.append("cost")
+        if fields_set:
+            mark_edited(s, fields_set)
             updated += 1
 
 
@@ -749,6 +771,8 @@ async def update_session(
 
     # Capture old network_id before any updates (for cost recalculation check)
     old_network_id = session.network_id
+    before = {column: getattr(session, column) for column in USER_EDITABLE}
+    unit_ctx = await get_unit_context(db)
 
     # Update editable fields — only apply fields that were submitted
     # Only update cost if user explicitly changed it (not just re-submitted prefilled value)
@@ -802,7 +826,6 @@ async def update_session(
     if end_soc is not None:
         session.end_soc = end_soc
     if distance_added is not None:
-        unit_ctx = await get_unit_context(db)
         session.distance_added = (
             to_metric_distance(distance_added, unit_ctx["distance_unit"]) or None
         )
@@ -840,6 +863,16 @@ async def update_session(
     # Vehicle reassignment via dropdown
     if vehicle_device_id is not None and vehicle_device_id != "":
         session.device_id = vehicle_device_id
+
+    # Before the values the app derives below, which are not the user's.
+    shown = {
+        **SHOWN_IN_MINUTES,
+        "distance_added": (
+            "distance_added",
+            lambda km: convert_distance(km, unit_ctx["distance_unit"]),
+        ),
+    }
+    mark_edited(session, changed_fields(before, session, form_data, shown))
 
     # Resolve location_id if not explicitly set by form and location data is available
     if location_id is None and session.location_id is None:
@@ -921,7 +954,6 @@ async def update_session(
     _ref_curve = _ref_data["curve"] if _ref_data else None
     mini_chart_html = build_mini_charge_curve(session, ref_curve=_ref_curve)
 
-    unit_ctx = await get_unit_context(db)
     network_locations = await _verified_locations_for_network(db, session.network_id)
     context = {
         **unit_ctx,
