@@ -73,6 +73,7 @@ from web.queries.vehicles import (
 from web.routes.fcon import fcon_card_context
 from web.services.csv_parser import get_db_field_options
 from web.services.ingestion import supervisor
+from web.services.ingestion.fcon_poller import age_text
 from web.services.ingestion.raw_archive import raw_archive
 from web.services.repair.base import RepairResult
 from web.services.repair.registry import REPAIR_REGISTRY, get_operation
@@ -81,7 +82,6 @@ from web.services.repair.snapshot import list_runs, purge_run, restore_run
 from web.services.secrets import mask_secret
 from web.services.source_system import SourceSystem
 from web.services.sources.config_store import find_row, merge_into_row, read_row
-from web.services.sources.ford.ha_fordpass import adapter as ha_fordpass_adapter
 from web.services.sources.ford.ha_fordpass.config import HAFordpassConfig
 from web.services.sources.registry import REGISTRY as SOURCE_REGISTRY
 from web.services.vehicles.registry import VehicleRegistry
@@ -96,6 +96,7 @@ from web.unit_system import (
     to_metric_price_per_volume,
 )
 from web.util.htmx import error_response
+from web.util.timestamps import parse_iso
 
 
 def _vehicle_presets_for_template() -> list[dict]:
@@ -1398,29 +1399,6 @@ HASS_SETTINGS_KEYS = [
 _mask_token = mask_secret
 
 
-def _last_event_timeago(adapter_module) -> str | None:
-    """Return human-readable 'X min ago' string or None if cache empty."""
-    from datetime import UTC, datetime
-
-    cache = getattr(adapter_module, "_last_seen_raw", {})
-    if not cache:
-        return None
-    try:
-        most_recent_iso = max(entry["seen_at"] for entry in cache.values())
-        most_recent_dt = datetime.fromisoformat(most_recent_iso)
-    except (KeyError, ValueError, TypeError):
-        return None
-    delta = datetime.now(UTC) - most_recent_dt
-    seconds = int(delta.total_seconds())
-    if seconds < 60:
-        return f"{seconds}s ago"
-    if seconds < 3600:
-        return f"{seconds // 60} min ago"
-    if seconds < 86400:
-        return f"{seconds // 3600}h ago"
-    return f"{seconds // 86400}d ago"
-
-
 async def _load_existing_config(db: AsyncSession, source):
     """Stored config as a validated model, or None when absent or invalid.
 
@@ -1450,7 +1428,8 @@ def _card_health_inputs(source) -> tuple[dict, str | None]:
     if source.source_name == SourceSystem.HA_FORDPASS:
         rt = supervisor.get_runtime(SourceSystem.HA_FORDPASS, "default")
         health = rt.health if rt is not None else {}
-        return health, _last_event_timeago(ha_fordpass_adapter)
+        wrote_at = parse_iso(health.get("last_successful_write"))
+        return health, age_text(wrote_at, datetime.now(UTC)) if wrote_at else None
     return {}, None
 
 
@@ -1561,10 +1540,6 @@ async def save_data_source(
     # Boolean coercion for HTML checkbox: unchecked → absent from form,
     # checked → "true" or "on" (browser-dependent).
     form["ha_auto_connect"] = form.get("ha_auto_connect", "") in ("true", "on", "1")
-
-    # Empty optional string → None (Pydantic optional)
-    if form.get("ha_vin_override", "") == "":
-        form["ha_vin_override"] = None
 
     # Pull the gas-sensor entity-id fields off the form before HAFordpassConfig
     # validation — they belong to ha_gas_price's config schema (today stored in

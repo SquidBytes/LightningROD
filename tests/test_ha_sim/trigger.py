@@ -5,11 +5,10 @@ Usage::
     # Auto mode: start simulator, inject 10 random events, stop
     python -m tests.test_ha_sim.trigger --auto
 
-    # Inject specific events into a running simulator
+    # Show the event a type would inject, against a running simulator
     python -m tests.test_ha_sim.trigger --host localhost --port 8765 charge
     python -m tests.test_ha_sim.trigger --host localhost --port 8765 trip
-    python -m tests.test_ha_sim.trigger --host localhost --port 8765 battery
-    python -m tests.test_ha_sim.trigger --host localhost --port 8765 gps
+    python -m tests.test_ha_sim.trigger --host localhost --port 8765 metrics
     python -m tests.test_ha_sim.trigger --host localhost --port 8765 random
 """
 
@@ -18,27 +17,24 @@ import asyncio
 import json
 import random
 import sys
+from datetime import UTC, datetime
 
 import websockets
 
-from tests.test_ha_sim.simulator import (
-    HASimulator,
-    make_battery_event,
-    make_charging_session_event,
-    make_gps_event,
-    make_temperature_event,
-    make_trip_event,
-)
+from tests.test_ha_fordpass.states import entity_id, events_state, metrics_state
+from tests.test_ha_sim.simulator import HASimulator, make_charging_session_event
 
-# Simple command protocol for sending trigger commands to the simulator
-# over a raw WebSocket connection. The simulator doesn't natively support
-# "inject" commands over its HA protocol, so in manual mode we connect
-# as a normal client, authenticate, and then the trigger sends events
-# by directly calling inject_event on the simulator object (auto mode)
-# or by connecting to an auxiliary control socket.
+_DEVICE_ID = "TESTVIN001"
 
+
+def _now() -> datetime:
+    return datetime.now(UTC).replace(microsecond=0)
+
+
+# The three entities the app reads; every other fordpass entity is only archived.
 _EVENT_GENERATORS = {
     "charge": lambda: make_charging_session_event(
+        device_id=_DEVICE_ID,
         energy_kwh=round(random.uniform(5.0, 60.0), 1),
         charge_type=random.choice(["DC_FAST", "AC_LEVEL_2", "AC_BASIC"]),
         network_name=random.choice(
@@ -47,21 +43,24 @@ _EVENT_GENERATORS = {
         start_soc=round(random.uniform(5.0, 40.0), 0),
         end_soc=round(random.uniform(60.0, 100.0), 0),
     ),
-    "trip": lambda: make_trip_event(
-        distance_miles=round(random.uniform(2.0, 80.0), 1),
-        duration_minutes=round(random.uniform(5.0, 120.0), 0),
-        efficiency=round(random.uniform(2.0, 4.5), 1),
+    # Ford's trip record only adds detail to a drive already folded from metrics.
+    "trip": lambda: (
+        entity_id("events", _DEVICE_ID),
+        events_state(
+            _now(),
+            distance=round(random.uniform(3.0, 130.0), 1),
+            energy_wh=round(random.uniform(800.0, 30000.0), 0),
+            duration=round(random.uniform(300.0, 7200.0), 0),
+        ),
     ),
-    "battery": lambda: make_battery_event(
-        soc=round(random.uniform(10.0, 100.0), 0),
-        battery_range_miles=round(random.uniform(30.0, 280.0), 0),
-    ),
-    "gps": lambda: make_gps_event(
-        lat=round(random.uniform(25.0, 48.0), 6),
-        lon=round(random.uniform(-124.0, -70.0), 6),
-    ),
-    "temperature": lambda: make_temperature_event(
-        temp_f=round(random.uniform(20.0, 110.0), 1),
+    "metrics": lambda: (
+        entity_id("metrics", _DEVICE_ID),
+        metrics_state(
+            _now(),
+            random.choice(["ON", "OFF"]),
+            round(random.uniform(1000.0, 90000.0), 0),
+            xevBatteryStateOfCharge=round(random.uniform(10.0, 100.0), 0),
+        ),
     ),
 }
 
@@ -81,10 +80,9 @@ async def _run_auto_mode() -> None:
     events = [_random_event() for _ in range(10)]
     print(f"Injecting {len(events)} random events...")
 
-    for i, (entity_id, new_state) in enumerate(events, 1):
-        await sim.inject_event(entity_id, new_state)
-        slug = entity_id.split("_", 2)[-1] if "_" in entity_id else entity_id
-        print(f"  [{i}/10] {slug}")
+    for i, (event_entity, new_state) in enumerate(events, 1):
+        await sim.inject_event(event_entity, new_state)
+        print(f"  [{i}/10] {event_entity.rsplit('_', 1)[-1]}")
         await asyncio.sleep(0.3)
 
     # Brief pause for dispatch
@@ -123,16 +121,15 @@ async def _inject_to_running(host: str, port: int, event_type: str) -> None:
 
         # Generate the event to display what would be injected
         if event_type == "random":
-            entity_id, new_state = _random_event()
+            event_entity, new_state = _random_event()
         elif event_type in _EVENT_GENERATORS:
-            entity_id, new_state = _EVENT_GENERATORS[event_type]()
+            event_entity, new_state = _EVENT_GENERATORS[event_type]()
         else:
             print(f"Unknown event type: {event_type}")
             return
 
-        slug = entity_id.split("_", 2)[-1] if "_" in entity_id else entity_id
-        print(f"  Event: {slug}")
-        print(f"  Entity: {entity_id}")
+        print(f"  Event: {event_entity.rsplit('_', 1)[-1]}")
+        print(f"  Entity: {event_entity}")
         print(f"  State keys: {list(new_state.get('attributes', {}).keys())}")
         print("Connected and authenticated. Event shown above would need to be")
         print("injected via the simulator object (e.g., sim.inject_event()).")
@@ -162,7 +159,7 @@ def main() -> None:
     parser.add_argument(
         "event_type",
         nargs="?",
-        choices=["charge", "trip", "battery", "gps", "temperature", "random"],
+        choices=[*_EVENT_GENERATORS, "random"],
         help="Type of event to inject",
     )
 

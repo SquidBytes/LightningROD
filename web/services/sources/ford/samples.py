@@ -70,7 +70,9 @@ def trip_sample(payload: dict) -> TripSample | None:
     m = payload.get("metrics") or {}
     ignition = _entry(m, "ignitionStatus")
     at = parse_time(ignition.get("updateTime")) or parse_time(payload.get("updateTime"))
-    if at is None:
+    # A payload without the ignition says nothing about a drive; reading it
+    # as switched off would end one.
+    if at is None or ignition.get("value") is None:
         return None
     return TripSample(
         at=at,

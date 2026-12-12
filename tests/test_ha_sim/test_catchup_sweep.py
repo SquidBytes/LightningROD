@@ -1,7 +1,7 @@
-"""The connect-time catch-up sweep: what it replays and what that costs.
+"""The connect-time catch-up sweep: what it archives and what it writes.
 
-A parked car can sit for hours without moving, so the sweep that runs on
-every connect is the only thing recording vehicle position after a restart.
+A parked car can sit for hours without a state change, so the sweep that
+runs on every connect is what records its current states after a restart.
 These tests drive the real handshake against the simulator and read the
 rows it produced.
 """
@@ -17,7 +17,9 @@ from sqlalchemy import func, select
 from db.models.location import EVLocation
 from db.models.raw_event import HARawEvent
 from db.models.vehicle import EVVehicle
+from db.models.vehicle_status import EVVehicleStatus
 from tests.conftest import FixedSessionFactory
+from tests.test_ha_fordpass.states import ACTUAL, metrics_state
 from tests.test_ha_sim.simulator import HASimulator
 
 pytestmark = [pytest.mark.ha_sim, pytest.mark.db]
@@ -26,6 +28,7 @@ VIN = "SWEEPVIN001"
 TOKEN = "test-token-valid"
 TRACKER = f"device_tracker.fordpass_{VIN}_tracker"
 ODOMETER = f"sensor.fordpass_{VIN}_odometer"
+METRICS = f"sensor.fordpass_{VIN}_metrics"
 # A car parked since this morning: the states are hours old but still current.
 PARKED_AT = datetime.now(UTC) - timedelta(hours=6)
 
@@ -98,8 +101,14 @@ async def _archived(db, entity_id: str) -> list[HARawEvent]:
     return list(result.scalars().all())
 
 
+async def _count(db, model) -> int:
+    return await db.scalar(
+        select(func.count()).select_from(model).where(model.device_id == VIN)
+    )
+
+
 async def test_catchup_sweep_archives_the_device_tracker(ha_simulator, catchup_db):
-    """Position is recorded at connect, not only when the car next moves."""
+    """The tracker is archived at connect, not only when the car next moves."""
     await _connect_once(ha_simulator, [_odometer_state(), _tracker_state()])
     await catchup_db.flush()
 
@@ -146,30 +155,35 @@ async def test_reconnect_replays_the_tracker_without_duplicating_it(
     assert [r.payload["attributes"]["latitude"] for r in rows] == [42.123456, 42.9]
 
 
-async def test_catchup_sweep_routes_no_slug_handler_at_the_tracker(
+async def test_the_tracker_is_archived_but_writes_no_vehicle_or_position(
     ha_simulator, catchup_db
 ):
-    """Widening the sweep must not feed tracker payloads to sensor handlers."""
-    from web.services.sources.ford.ha_fordpass.dispatch import dispatch_slug
-    from web.services.sources.ford.ha_fordpass.handlers import extract_slug
-
-    assert extract_slug(TRACKER) is None
-
     await _connect_once(ha_simulator, [_tracker_state()])
     await catchup_db.flush()
 
-    # dispatch_slug returned before `_ensure_vehicle_exists`, so the tracker
-    # neither auto-created a vehicle nor wrote the gps handler's location row.
-    assert await catchup_db.scalar(
-        select(func.count()).select_from(EVVehicle).where(EVVehicle.device_id == VIN)
-    ) == 0
-    assert await catchup_db.scalar(
-        select(func.count()).select_from(EVLocation).where(EVLocation.device_id == VIN)
-    ) == 0
+    assert len(await _archived(catchup_db, TRACKER)) == 1
+    for model in (EVVehicle, EVLocation):
+        assert await _count(catchup_db, model) == 0
 
-    # Directly, too: a tracker event handed to the dispatcher is a no-op.
-    await dispatch_slug(TRACKER, _tracker_state(), {}, catchup_db, config_id=1)
+
+async def test_the_sweep_archives_every_entity_and_writes_rows_only_from_the_ones_read(
+    ha_simulator, catchup_db
+):
+    """Position comes from the metrics entity's measured fix, never the tracker."""
+    metrics = metrics_state(PARKED_AT, "OFF", 42123.0, position=ACTUAL)
+    metrics["entity_id"] = METRICS
+
+    await _connect_once(ha_simulator, [_odometer_state(), _tracker_state(), metrics])
     await catchup_db.flush()
-    assert await catchup_db.scalar(
-        select(func.count()).select_from(EVVehicle).where(EVVehicle.device_id == VIN)
-    ) == 0
+
+    for entity_id in (ODOMETER, TRACKER, METRICS):
+        assert len(await _archived(catchup_db, entity_id)) == 1
+    (fix,) = (
+        await catchup_db.execute(select(EVLocation).where(EVLocation.device_id == VIN))
+    ).scalars().all()
+    assert (fix.latitude, fix.longitude) == (10.0, 20.0)
+    (status,) = (
+        await catchup_db.execute(select(EVVehicleStatus).where(EVVehicleStatus.device_id == VIN))
+    ).scalars().all()
+    assert status.odometer == 42123.0
+    assert await _count(catchup_db, EVVehicle) == 1

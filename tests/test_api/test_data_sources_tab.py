@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
 import pytest
 from sqlalchemy import select
 
 from db.models.data_source_config import DataSourceConfig
+from web.routes import settings as settings_routes
 from web.routes.settings import _mask_token
 from web.services.secrets import is_encrypted
 from web.services.sources.config_secrets import open_config
@@ -65,6 +69,63 @@ async def test_get_data_sources_tab_renders_one_card(client, db_session):
     assert "********12345678" in body or "***12345678" in body
     # Token must NOT appear in plaintext in the rendered HTML
     assert "abcdefgh12345678" not in body
+
+
+async def test_card_has_no_vin_override_input(client, db_session):
+    """The device id comes from the entity id, never from a setting."""
+    await _seed_default(db_session, ha_url="http://x", ha_token="abcdefgh12345678")
+
+    response = await client.get("/settings/data-sources")
+
+    assert 'name="ha_url"' in response.text
+    assert "ha_vin_override" not in response.text
+
+
+async def test_post_ignores_a_vin_override_from_an_old_form(client, db_session):
+    response = await client.post(
+        "/settings/data-sources/ha_fordpass",
+        data={"ha_url": "http://x", "ha_token": "sometoken12345678", "ha_vin_override": "YOUR_VIN"},
+    )
+
+    assert response.status_code == 200
+    row = await find_row(db_session, "ha_fordpass")
+    await db_session.refresh(row)
+    assert "ha_vin_override" not in row.config_json
+
+
+@pytest.mark.parametrize(
+    ("health", "text"),
+    [
+        (lambda now: {"connection_state": "connected", "last_successful_write": None}, "no events yet"),
+        (
+            lambda now: {
+                "connection_state": "connected",
+                "last_successful_write": (now - timedelta(minutes=5, seconds=30)).isoformat(),
+            },
+            "last event 5 min ago",
+        ),
+    ],
+)
+async def test_card_last_event_text_is_the_runtimes_last_successful_write(
+    client, db_session, monkeypatch, health, text
+):
+    await _seed_default(db_session, ha_url="http://x", ha_token="abcdefgh12345678")
+    runtime = SimpleNamespace(health=health(datetime.now(UTC)))
+    monkeypatch.setattr(settings_routes.supervisor, "get_runtime", lambda *_: runtime)
+
+    response = await client.get("/settings/data-sources")
+
+    assert text in response.text
+
+
+async def test_card_with_no_runtime_shows_no_events_yet(client, db_session, monkeypatch):
+    await _seed_default(db_session, ha_url="http://x", ha_token="abcdefgh12345678")
+    monkeypatch.setattr(settings_routes.supervisor, "get_runtime", lambda *_: None)
+
+    response = await client.get("/settings/data-sources")
+
+    assert "no events yet" in response.text
+    assert ">disconnected</span>" in response.text
 
 
 async def test_post_data_source_without_key_stores_plain_token(client, db_session, no_secret_key):
@@ -150,9 +211,8 @@ async def test_post_data_source_validation_error(client, db_session):
 async def test_post_data_source_inserts_row_on_fresh_install(client, db_session):
     """Fresh install: no seed row exists, first save INSERTs one.
 
-    Locks the upsert behavior introduced after WR-05 stopped seeding the
-    ha_fordpass:default row when no legacy app_settings ha_url/ha_token
-    were present to copy from.
+    The default row is only seeded when legacy app_settings ha_url/ha_token
+    exist to copy from.
     """
     from sqlalchemy import delete
 

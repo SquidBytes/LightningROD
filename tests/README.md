@@ -239,15 +239,14 @@ Client connects → auth_required → client sends auth token
 async def test_my_ha_feature(ha_simulator, db_session):
     # Inject an event
     ha_simulator.inject_event(
-        entity_id="sensor.fordpass_TESTVIN_soc",
-        new_state="85",
-        old_state="80"
+        entity_id="sensor.fordpass_TESTVIN_metrics",
+        new_state="40",
+        old_state="40"
     )
 
     # Or run a scenario (multiple events with delay)
     events = [
-        make_battery_event(soc=80),
-        make_charging_session_event(energy=45.0),
+        make_charging_session_event(energy_kwh=45.0),
     ]
     await ha_simulator.run_scenario(events, interval=0.1)
 ```
@@ -257,11 +256,10 @@ async def test_my_ha_feature(ha_simulator, db_session):
 | Function                         | Entity type        | What it simulates           |
 |----------------------------------|--------------------|-----------------------------|
 | `make_charging_session_event()`  | energytransferlog  | Charging session completion |
-| `make_trip_event()`              | elveh              | Trip with distance/energy   |
-| `make_battery_event()`           | SOC sensor         | Battery state of charge     |
-| `make_gps_event()`              | device_tracker     | GPS location update         |
-| `make_temperature_event()`       | cabin temp         | Cabin temperature reading   |
-| `make_lastrefresh_event()`       | lastrefresh        | Triggers battery data flush |
+
+Metrics, trip-record and charge-log states for the adapter come from
+`tests/test_ha_fordpass/states.py` (`metrics_state`, `events_state`,
+`charge_log_state`); `deliver()` there archives a state and then ingests it.
 
 ### Manual event injection
 
@@ -269,12 +267,12 @@ async def test_my_ha_feature(ha_simulator, db_session):
 # Auto mode: start simulator, inject 10 events, stop
 python -m tests.test_ha_sim.trigger --auto
 
-# Types: charge, trip, battery, gps, temperature, random
+# Types: charge, trip, metrics, random
 ```
 
-### Processor state clearing
+### Shared state
 
-The `clear_processor_state` autouse fixture in `tests/test_ha_sim/conftest.py` resets module-level state in `hass_processor` before and after each test. This prevents cross-test contamination from cached trip values, pending battery status, etc.
+Ingestion keeps nothing in module state. The `reset_raw_archive` autouse fixture in `tests/test_ha_sim/conftest.py` resets the raw archive's settings cache and counters, the one object that outlives a test.
 
 ## Unit Tests
 
@@ -375,7 +373,6 @@ testpaths = ["tests"]
 
 1. Add an event generator function to `tests/test_ha_sim/simulator.py`
 2. Add ingestion test to `tests/test_ha_sim/test_ingestion.py`
-3. If the processor has module-level state, add cleanup to the `clear_processor_state` fixture
 
 ### New model
 

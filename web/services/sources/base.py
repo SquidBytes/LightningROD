@@ -1,20 +1,17 @@
 """Base types every source package builds on.
 
-Ingestion-pipeline-facing adapters duck-type to the `SourceAdapter` shape.
-Concrete adapters live under `web/services/sources/<maker>/<source_name>/adapter.py`,
-and each package declares its own `DATA_SOURCE`.
-
-Transport-neutral by design: what `source_ref` and `payload` mean is the
-source's business — an entity_id and a `state_changed` new_state for a Home
-Assistant adapter, an endpoint name and a response body for a polling HTTP
-one. `SourceKind` names which reading applies.
+A source is a package under `web/services/sources/<maker>/<source_name>/`
+that declares its own `DATA_SOURCE`. Its adapter module publishes `DATA_MAP`
+and an entry point shaped by its transport: an entity id and a state for a
+Home Assistant source, an endpoint name and a response body for a polling
+one. Each takes an `IngestContext` and hands observations to `pipeline/`.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel
 
@@ -29,18 +26,11 @@ if TYPE_CHECKING:
 RuntimeBuilder = Callable[["DataSourceConfig", dict], "IngestionRuntime"]
 
 
-@runtime_checkable
 class SourceAdapter(Protocol):
-    DATA_MAP: list[DataMapping]
+    """What the registry reads off an adapter module."""
 
-    async def process_sample(
-        self,
-        source_ref: str,
-        payload: dict,
-        db: Any,
-        source_config: dict | None = None,
-    ) -> None:
-        ...
+    # (source pattern, source field) -> how that field becomes a column.
+    DATA_MAP: dict[tuple[str, str], DataMapping]
 
 
 @dataclass(frozen=True)

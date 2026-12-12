@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from db.models.fcon_raw_sample import FconRawSample
 from tests.conftest import FixedSessionFactory
 from tests.test_fcon.payloads import telemetry
+from web.services.pipeline.context import IngestContext
 from web.services.sources.ford.fcon import ingest
 from web.services.sources.ford.fcon.identity import device_id_of
 from web.services.sources.ford.fcon.raw_store import FconRawArchive, fingerprint
@@ -86,16 +87,19 @@ async def test_store_sample_parses_only_new_responses(db_session, monkeypatch):
     monkeypatch.setattr(raw_store, "AsyncSessionLocal", factory)
     parsed: list[str] = []
 
-    async def fake_process(endpoint, payload, db, source_config=None):
-        parsed.append(endpoint)
+    async def fake_process(endpoint, payload, db, ctx):
+        parsed.append((endpoint, ctx))
+        return [endpoint]
 
     monkeypatch.setattr(ingest.adapter, "process_sample", fake_process)
     # Retention parked: the fixture is older than the default window.
     monkeypatch.setattr(ingest.fcon_raw_archive, "_prune_due_at", float("inf"))
-    await ingest.store_sample(1, "telemetry", telemetry())
-    await ingest.store_sample(1, "telemetry", telemetry())
-    await ingest.store_sample(1, "garage", {"vin": "YOUR_VIN"})
-    assert parsed == ["telemetry", "garage"]
+    ctx = IngestContext("fcon", 1)
+    # What the adapter returns goes back to the runtime, for its diagnostics.
+    assert await ingest.store_sample(ctx, "telemetry", telemetry()) == ["telemetry"]
+    assert await ingest.store_sample(ctx, "telemetry", telemetry()) == []
+    await ingest.store_sample(ctx, "garage", {"vin": "YOUR_VIN"})
+    assert parsed == [("telemetry", ctx), ("garage", ctx)]
     assert await _count(db_session) == 2
 
 

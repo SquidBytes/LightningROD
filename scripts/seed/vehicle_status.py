@@ -114,30 +114,23 @@ EXPECTED_MAPPINGS: list[DataMapping] = [
         notes='Parking brake: "applied" / "released".',
     ),
     DataMapping(
-        source=SourceRef("sensor.fordpass_{vin}_outsidetemp", SourceKind.HA_ENTITY),
-        source_field="state",
+        source=SourceRef("sensor.fordpass_{vin}_metrics", SourceKind.HA_ENTITY),
+        source_field="outsideTemperature",
         source_unit="degC",
-        read_time_uom=True,
         db_table=_TABLE,
         db_column="outside_temperature",
         db_unit="degC",
-        notes=(
-            "Outside ambient temperature, time-series from the outsidetemp "
-            "entity state. HA stamps its display unit on the event."
-        ),
+        notes="Outside temperature. Not ambientTemp, which goes stale.",
     ),
+    # No source reads a cabin temperature per sample any more; the demo still seeds one.
     DataMapping(
         source=SourceRef("sensor.fordpass_{vin}_cabintemperature", SourceKind.HA_ENTITY),
         source_field="state",
         source_unit="degC",
-        read_time_uom=True,
         db_table=_TABLE,
         db_column="cabin_temperature",
         db_unit="degC",
-        notes=(
-            "Cabin temperature from the cabintemperature entity state; the "
-            "entity exposes no cabinTemperature attribute."
-        ),
+        notes="Cabin temperature. Not ingested; seeded for the demo only.",
     ),
     DataMapping(
         source=SourceRef("sensor.fordpass_{vin}_metrics", SourceKind.HA_ENTITY),

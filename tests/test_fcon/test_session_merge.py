@@ -10,17 +10,21 @@ from sqlalchemy import select
 
 from db.models.charging_session import EVChargingSession
 from tests.test_fcon.payloads import telemetry
+from web.services.pipeline.context import IngestContext
 from web.services.pipeline.sessions import KEEP, SESSION_PRECEDENCE
 from web.services.source_system import SourceSystem
 from web.services.sources.ford.fcon import adapter as fcon_adapter
 from web.services.sources.ford.fcon.raw_store import FconRawArchive
-from web.services.sources.ford.ha_fordpass.handlers import handle_energy_transfer
+from web.services.sources.ford.ha_fordpass.adapter import ingest_event
 
 pytestmark = pytest.mark.db
 
 VIN = "YOURVIN0000000002"
 DEVICE = VIN.lower()
 T0 = datetime(2026, 9, 2, 20, 0, tzinfo=UTC)
+FCON = IngestContext("fcon", 1)
+HA = IngestContext("ha_fordpass", 2, {"length": "km", "temperature": "°C"})
+CHARGE_LOG = f"sensor.fordpass_{DEVICE}_energytransferlogentry"
 ACTUAL = {"location": {"lat": 10.0, "lon": 20.0}, "gpsDimension": "DIM_3D", "gpsCoordinateMethod": "ACTUAL"}
 
 
@@ -53,7 +57,7 @@ def _ha_state() -> dict:
     begin = (T0 + timedelta(minutes=1)).isoformat()
     end = (T0 + timedelta(minutes=39)).isoformat()
     return {
-        "state": "complete", "last_changed": end, "last_updated": end,
+        "state": "5.2", "last_changed": end, "last_updated": end,
         "attributes": {
             "energyConsumed": 5.2, "chargerType": "AC_LEVEL_2",
             "energyTransferDuration": {"begin": begin, "end": end, "totalTime": 2280.0},
@@ -72,12 +76,12 @@ async def _feed_fcon(db) -> None:
     for p in FCON_CHARGE:
         # Parse even an already-archived sample: some tests feed the charge twice.
         await archive.store(db, 1, "telemetry", p, T0)
-        await fcon_adapter.process_sample("telemetry", p, db, {"config_id": 1})
+        await fcon_adapter.process_sample("telemetry", p, db, FCON)
     await db.flush()
 
 
 async def _feed_ha(db) -> None:
-    await handle_energy_transfer("energytransferlogentry", _ha_state(), {}, DEVICE, db)
+    await ingest_event(CHARGE_LOG, _ha_state(), HA, db)
     await db.flush()
 
 
@@ -157,7 +161,7 @@ async def test_curated_fields_survive_a_merge_and_a_rerun(db_session):
     await db_session.flush()
     await _feed_ha(db_session)
     for p in FCON_CHARGE:  # a re-parse of the archive
-        await fcon_adapter.process_sample("telemetry", p, db_session, {"config_id": 1})
+        await fcon_adapter.process_sample("telemetry", p, db_session, FCON)
     [row] = await _sessions(db_session)
     assert (row.location_name, row.cost, row.is_free) == ("My Garage", Decimal("1.23"), False)
 
@@ -169,7 +173,7 @@ async def test_rerunning_is_idempotent(db_session):
     before = _snap(row)
     await _feed_ha(db_session)
     for p in FCON_CHARGE:
-        await fcon_adapter.process_sample("telemetry", p, db_session, {"config_id": 1})
+        await fcon_adapter.process_sample("telemetry", p, db_session, FCON)
     [row] = await _sessions(db_session)
     assert _snap(row) == before
 
@@ -242,7 +246,7 @@ async def test_converted_distance_added_never_stored(db_session, ha_first):
     state["attributes"]["plugDetails"]["totalDistanceAdded"] = 13.0 * 1.609344
 
     async def ha(db):
-        await handle_energy_transfer("energytransferlogentry", state, {}, DEVICE, db)
+        await ingest_event(CHARGE_LOG, state, HA, db)
         await db.flush()
 
     try:

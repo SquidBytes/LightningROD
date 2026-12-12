@@ -8,7 +8,7 @@ Supports event injection for end-to-end ingestion pipeline testing.
 import asyncio
 import json
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import websockets
 from websockets.asyncio.server import Server, ServerConnection, serve
@@ -22,7 +22,7 @@ class HASimulator:
     sim = HASimulator
     await sim.start
     print(f"ws://localhost:{sim.port}")
-    await sim.inject_event("sensor.fordpass_TESTVIN_soc", {"state": "80"})
+    await sim.inject_event("sensor.fordpass_TESTVIN_metrics", {"state": "80"})
     await sim.stop
     """
 
@@ -285,15 +285,10 @@ class _SubscribedClient:
 
 
 # ---------------------------------------------------------------------------
-# Event helper functions for generating realistic FordPass sensor events
+# Event makers
 # ---------------------------------------------------------------------------
 
 _DEFAULT_DEVICE_ID = "TESTVIN001"
-
-
-def _now_iso() -> str:
-    """Return current UTC time as ISO 8601 string."""
-    return datetime.now(UTC).isoformat()
 
 
 def make_charging_session_event(
@@ -310,28 +305,23 @@ def make_charging_session_event(
     city: str | None = "Washington",
     state: str | None = "DC",
     max_power_w: float = 150000.0,
-    battery_temp_c: float | None = None,
-    outside_temp_c: float | None = None,
     location_name: str | None = None,
+    start: datetime | None = None,
 ) -> tuple[str, dict]:
-    """Generate an energytransferlogentry event.
-    Returns (entity_id, new_state) tuple matching what hass_processor expects.
-    ``battery_temp_c`` / ``outside_temp_c`` inject the thermal
-    context fields (°C — matches real ha-fordpass payload semantics per
-    audit) at the top of the attrs dict. Omit them to test
-    the "payload without temp keys" path.
+    """(entity_id, new_state) for an energytransferlogentry: Ford's log of one finished charge.
 
-    ``location_name`` defaults to ``network_name``; set it to reproduce
-    payloads where the vehicle reports a location name of its own.
+    `start` defaults to now; `location_name` defaults to `network_name`.
     """
     entity_id = f"sensor.fordpass_{device_id}_energytransferlogentry"
-    now = _now_iso()
+    begin = start or datetime.now(UTC)
+    end = begin + timedelta(seconds=duration_seconds)
+    sent = (end + timedelta(minutes=1)).isoformat()
     attrs: dict = {
         "energyConsumed": energy_kwh,
         "chargerType": charge_type,
         "energyTransferDuration": {
-            "begin": now,
-            "end": now,
+            "begin": begin.isoformat(),
+            "end": end.isoformat(),
             "totalTime": duration_seconds,
         },
         "plugDetails": {
@@ -358,215 +348,13 @@ def make_charging_session_event(
                 "state": state,
             },
         },
-        "timeStamp": now,
+        "timeStamp": sent,
     }
-    if battery_temp_c is not None:
-        attrs["batteryTemperature"] = battery_temp_c
-    if outside_temp_c is not None:
-        attrs["outsidetemp"] = outside_temp_c
     new_state = {
-        "state": "complete",
-        "last_changed": now,
-        "last_updated": now,
+        # The entity's state is the energy, as a numeric string.
+        "state": str(energy_kwh),
+        "last_changed": sent,
+        "last_updated": sent,
         "attributes": attrs,
-    }
-    return entity_id, new_state
-
-
-def make_trip_event(
-    device_id: str = _DEFAULT_DEVICE_ID,
-    distance_miles: float = 15.5,
-    duration_minutes: float = 25.0,
-    efficiency: float = 3.2,
-    energy_consumed: float = 4.8,
-    charge_regenerated: float = 85.0,
-    update_time_iso: str | None = None,
-) -> tuple[str, dict]:
-    """Generate an elveh event with trip attributes.
-
-    Returns (entity_id, new_state) matching the elveh handler. When
-    `update_time_iso` is provided it surfaces as `tripUpdateTime` in the
-    attribute dict so the deterministic-id pre-lookup can match against an
-    events-entity row carrying the same value.
-    """
-    entity_id = f"sensor.fordpass_{device_id}_elveh"
-    now = _now_iso()
-    attrs = {
-        # Production HA emits unit_of_measurement for the elveh state.
-        # Detection resolver requires a signal; no more silent "mi" default.
-        "unit_of_measurement": "mi",
-        "batteryVoltage": 390.0,
-        "batteryAmperage": 5.0,
-        "batterykW": 1.95,
-        "maximumBatteryCapacity": 91.0,
-        "batteryActualCharge": 75.0,
-        "motorVoltage": 350.0,
-        "motorAmperage": 3.0,
-        "motorkW": 1.05,
-        "maximumBatteryRange": 250.0,
-        # Trip attributes
-        "tripDistanceTraveled": distance_miles,
-        "tripDuration": duration_minutes,
-        "tripEnergyConsumed": energy_consumed,
-        "tripEfficiency": efficiency,
-        "tripDrivingScore": charge_regenerated,
-        "tripSpeedScore": 80.0,
-        "tripAccelerationScore": 75.0,
-        "tripDecelerationScore": 70.0,
-        "tripAmbientTemp": 72.0,
-        "tripOutsideAirAmbientTemp": 68.0,
-        "tripCabinTemp": 70.0,
-        "tripRangeRegenerated": 2.5,
-        "tripElectricalEfficiency": 3.1,
-    }
-    if update_time_iso is not None:
-        attrs["tripUpdateTime"] = update_time_iso
-    new_state = {
-        "state": str(round(distance_miles * 3.0, 1)),  # Approx range in miles
-        "last_changed": now,
-        "last_updated": now,
-        "attributes": attrs,
-    }
-    return entity_id, new_state
-
-
-def make_events_trip_event(
-    device_id: str = _DEFAULT_DEVICE_ID,
-    distance_km: float = 24.9,
-    energy_wh: float = 7200.0,
-    duration_seconds: float = 1500.0,
-    ambient_temp_c: float = 18.0,
-    cabin_temp_c: float = 21.0,
-    outside_air_temp_c: float = 17.0,
-    update_time_iso: str | None = None,
-) -> tuple[str, dict]:
-    """Generate a sensor.fordpass_{vin}_events event with trip segment data.
-
-    Returns (entity_id, new_state) matching adapter._handle_events_entity.
-    distance_km and energy_wh use the canonical units that the DATA_MAP
-    specify (km passthrough, Wh -> kWh conversion).
-
-    `update_time_iso` is emitted as a sibling to `oemData` inside the
-    xev-key-off-trip-segment-data block, matching the production payload
-    shape. Defaulting to `_now_iso()` keeps every existing test green by
-    giving each call a fresh timestamp; tests that exercise deterministic
-    dedup MUST pass the SAME `update_time_iso` to multiple constructors.
-    """
-    entity_id = f"sensor.fordpass_{device_id}_events"
-    now = _now_iso()
-    new_state = {
-        "state": "key_off",
-        "last_changed": now,
-        "last_updated": now,
-        "attributes": {
-            "customEvents": {
-                "xev-key-off-trip-segment-data": {
-                    "updateTime": update_time_iso or now,
-                    "oemData": {
-                        "trip_data": {
-                            "stringArrayValue": [
-                                json.dumps({
-                                    "distance_traveled": distance_km,
-                                    "energy_consumed": energy_wh,
-                                    "trip_duration": duration_seconds,
-                                    "ambient_temperature": ambient_temp_c,
-                                    "cabin_temperature": cabin_temp_c,
-                                    "outside_air_ambient_temperature": outside_air_temp_c,
-                                })
-                            ]
-                        }
-                    }
-                }
-            }
-        },
-    }
-    return entity_id, new_state
-
-
-def make_battery_event(
-    device_id: str = _DEFAULT_DEVICE_ID,
-    soc: float = 80.0,
-    battery_range_miles: float = 200.0,
-    hv_voltage: float = 390.0,
-    hv_amperage: float = 5.0,
-    hv_kw: float = 1.95,
-) -> tuple[str, dict]:
-    """Generate a battery status event (via elveh entity with battery attrs).
-
-    Returns (entity_id, new_state) tuple.
-    """
-    entity_id = f"sensor.fordpass_{device_id}_soc"
-    now = _now_iso()
-    new_state = {
-        "state": str(soc),
-        "last_changed": now,
-        "last_updated": now,
-        "attributes": {
-            "batteryRange": battery_range_miles,
-        },
-    }
-    return entity_id, new_state
-
-
-def make_gps_event(
-    device_id: str = _DEFAULT_DEVICE_ID,
-    lat: float = 38.9072,
-    lon: float = -77.0369,
-    accuracy: float = 10.0,
-) -> tuple[str, dict]:
-    """Generate a GPS location event.
-
-    Returns (entity_id, new_state) matching hass_processor's gps handler.
-    The GPS handler reads attrs.value.location for lat/lon.
-    """
-    entity_id = f"sensor.fordpass_{device_id}_gps"
-    now = _now_iso()
-    new_state = {
-        "state": "home",
-        "last_changed": now,
-        "last_updated": now,
-        "attributes": {
-            "value": {
-                "location": {
-                    "lat": lat,
-                    "lon": lon,
-                    "accuracy": accuracy,
-                },
-            },
-        },
-    }
-    return entity_id, new_state
-
-
-def make_temperature_event(
-    device_id: str = _DEFAULT_DEVICE_ID,
-    temp_f: float = 72.0,
-) -> tuple[str, dict]:
-    """Generate a cabin temperature event.
-
-    Returns (entity_id, new_state) tuple.
-    """
-    entity_id = f"sensor.fordpass_{device_id}_cabintemperature"
-    now = _now_iso()
-    new_state = {
-        "state": str(temp_f),
-        "last_changed": now,
-        "last_updated": now,
-        "attributes": {},
-    }
-    return entity_id, new_state
-
-
-def make_lastrefresh_event(
-    device_id: str = _DEFAULT_DEVICE_ID,
-) -> tuple[str, dict]:
-    """Generate a lastrefresh event to trigger vehicle/battery status flush."""
-    entity_id = f"sensor.fordpass_{device_id}_lastrefresh"
-    now = _now_iso()
-    new_state = {
-        "state": now,
-        "last_changed": now,
-        "last_updated": now,
-        "attributes": {},
     }
     return entity_id, new_state

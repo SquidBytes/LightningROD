@@ -15,8 +15,11 @@ from typing import Any
 
 from db.engine import AsyncSessionLocal
 from db.models.data_source_config import DataSourceConfig
+from web.services.pipeline.context import IngestContext
 from web.services.source_system import SourceSystem
 from web.services.sources.config_store import merge_into_row
+from web.services.sources.diagnostics import Diagnostics
+from web.services.sources.ford.fcon.adapter import DATA_MAP
 from web.services.sources.ford.fcon.client import (
     AuthExpired,
     FordClient,
@@ -36,7 +39,8 @@ EXTRA_EVERY = 30
 EXTRA_ENDPOINTS = ("wallbox", "vehicle-health-alerts")
 SCHEDULES_EVERY = timedelta(days=1)
 
-SampleSink = Callable[[int, str, Any], Awaitable[None]]
+# (context, endpoint, response) -> the observations it was parsed into.
+SampleSink = Callable[[IngestContext, str, Any], Awaitable[list[Any]]]
 Clock = Callable[[], datetime]
 
 
@@ -95,6 +99,8 @@ class FconPollingRuntime:
         self.instance_label = instance_label
         self._config = config
         self._sink = sink
+        self._ctx = IngestContext(source_name, config_id)
+        self._diagnostics = Diagnostics(DATA_MAP)
         self._client_factory = client_factory
         self._persist = persist
         self._now = now
@@ -118,6 +124,7 @@ class FconPollingRuntime:
     @property
     def health(self) -> dict[str, Any]:
         out = dict(self._health)
+        out["last_seen"] = self._diagnostics.snapshot()
         out["newest_reading_at"] = (
             self._newest_reading.isoformat() if self._newest_reading else None
         )
@@ -211,7 +218,8 @@ class FconPollingRuntime:
         self._health.update(connected=True, last_event_at=now)
         self._health["events_processed"] += 1
         try:
-            await self._sink(self.config_id, endpoint, payload)
+            observations = await self._sink(self._ctx, endpoint, payload)
+            self._diagnostics.record(observations or (), self._ctx)
             self._health["last_successful_write"] = now
         except Exception as exc:
             logger.exception("fcon sample for %s failed to store", endpoint)

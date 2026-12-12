@@ -21,6 +21,7 @@ from db.models.base import FCON_INGEST_SCHEMA_VERSION
 from db.models.data_source_config import DataSourceConfig
 from db.models.fcon_raw_sample import FconRawSample
 from db.models.trip_metrics import EVTripMetrics
+from web.services.pipeline.context import IngestContext
 from web.services.repair.base import (
     DEFAULT_PREVIEW_LIMIT,
     RepairDiff,
@@ -182,7 +183,8 @@ class FconArchiveReparse(RepairOperation):
         ).all()
         with _ChangeLog(db) as log:
             for config_id, endpoint, payload in samples:
-                await adapter.process_sample(endpoint, payload, db, {"config_id": config_id})
+                ctx = IngestContext(SourceSystem.FCON, config_id)
+                await adapter.process_sample(endpoint, payload, db, ctx)
             await db.flush()
         self.last_details = {"responses_replayed": len(samples)}
         return log

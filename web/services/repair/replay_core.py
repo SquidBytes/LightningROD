@@ -1,7 +1,7 @@
 """Replay archived Home Assistant events through the ingestion entry point.
 
-The loop that reads `ha_raw_events` and feeds each event to `dispatch_slug`
-lives here once, shared by the archive repair operation and the
+The loop that reads `ha_raw_events` and feeds each event to the fordpass
+adapter lives here once, shared by the archive repair operation and the
 replay-and-diff harness.
 """
 
@@ -18,22 +18,16 @@ from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models.raw_event import HARawEvent
+from web.services.pipeline.context import IngestContext
+from web.services.source_system import SourceSystem
+from web.util.device_ids import redact, short_device
 from web.util.timestamps import utc
 
 logger = logging.getLogger("lightningrod.repair.replay_core")
 
-# Pending-state caches in handlers.py are keyed (config_id, device_id). Replay
-# uses a sentinel so its entries never collide with a live runtime's.
-SENTINEL_CONFIG_ID = -1
-
-# ha-fordpass localizes these entities' attributes into Home Assistant's unit
-# system before emitting them, so without the archived unit system their
-# numbers cannot be read. The events payload is always raw metric.
-UNIT_SENSITIVE_SUFFIXES = ("metrics", "elveh")
-
 FETCH_BATCH = 1000
 
-Dispatch = Callable[["ArchivedEvent", dict[str, Any], AsyncSession], Awaitable[None]]
+Dispatch = Callable[["ArchivedEvent", IngestContext, AsyncSession], Awaitable[Any]]
 
 
 @dataclass(frozen=True)
@@ -68,7 +62,6 @@ class ReplayFailure:
 @dataclass
 class ReplayStats:
     replayed: int = 0
-    skipped_unknown_units: int = 0
     errors: int = 0
     failures: list[ReplayFailure] = field(default_factory=list)
 
@@ -79,23 +72,6 @@ class ReplayStats:
                 failure.count += 1
                 return
         self.failures.append(ReplayFailure(slug, exception, 1, example))
-
-
-def short_device(device_id: str | None) -> str:
-    """Last four characters of a device id, for logs and reports."""
-    text = device_id or ""
-    return f"…{text[-4:]}" if len(text) > 4 else text
-
-
-def _redact(text: str, device_id: str | None) -> str:
-    # get_device_id yields "unknown" for ids it cannot read; nothing to hide then.
-    if not device_id or device_id == "unknown":
-        return text
-    return text.replace(device_id, short_device(device_id))
-
-
-def needs_unit_system(entity_id: str) -> bool:
-    return entity_id.endswith(tuple(f"_{s}" for s in UNIT_SENSITIVE_SUFFIXES))
 
 
 async def fetch_archive(
@@ -158,110 +134,75 @@ async def replay_events(
     db: AsyncSession,
     *,
     fallback_config: dict[str, Any] | None = None,
-    config_id: int = SENTINEL_CONFIG_ID,
+    config_id: int | None = None,
     dispatch: Dispatch | None = None,
     before_each: Callable[[ArchivedEvent], None] | None = None,
     log_prefix: str = "replay",
 ) -> ReplayStats:
     """Feed each event to the ingestion entry point; never raises past one event.
 
-    An event is read under its own archived config, else `fallback_config`.
-    One that needs a unit system and has none is skipped and counted: guessing
-    metric would store miles as kilometres. `dispatch` replaces `dispatch_slug`
-    for callers that need a narrower write path.
+    An event is read under the unit system archived with it, else
+    `fallback_config`'s. With neither, the one value Home Assistant localizes
+    is dropped by the parser rather than guessed. `dispatch` replaces the
+    adapter's `ingest_event` for callers that need a narrower write path.
     """
     # Lazy: the repair registry imports this package and must never pull in
     # the HA stack.
-    from web.services.sources.ford.ha_fordpass.dispatch import dispatch_slug
-    from web.services.sources.ford.ha_fordpass.handlers import (
-        extract_slug,
-        get_device_id,
-    )
+    from web.services.sources.ford.ha_fordpass.adapter import ingest_event
+    from web.services.sources.ford.ha_fordpass.entities import parse_entity_id
 
     stats = ReplayStats()
     fallback = dict(fallback_config or {})
     async for event in _as_async(events):
         if before_each is not None:
             before_each(event)
-        ha_config = event.ha_config or fallback
-        if not ha_config.get("unit_system") and needs_unit_system(event.entity_id):
-            if not stats.skipped_unknown_units:
-                logger.warning(
-                    "%s: no unit system for %s; skipping states whose values "
-                    "depend on it",
-                    log_prefix,
-                    event.entity_id,
-                )
-            stats.skipped_unknown_units += 1
-            continue
+        unit_system = (event.ha_config or fallback).get("unit_system")
+        ctx = IngestContext(SourceSystem.HA_FORDPASS, config_id, unit_system)
         try:
             # A savepoint per event: a failed flush rolls back this event only
             # and leaves the session usable for the next one.
             async with db.begin_nested():
                 if dispatch is None:
-                    await dispatch_slug(
-                        event.entity_id, event.payload, ha_config, db, config_id=config_id
-                    )
+                    await ingest_event(event.entity_id, event.payload, ctx, db)
                 else:
-                    await dispatch(event, ha_config, db)
+                    await dispatch(event, ctx, db)
             stats.replayed += 1
         except Exception as exc:
             # Entity ids carry the full device id; logs and reports show the
             # slug and the device suffix only, so the traceback is redacted too.
-            slug = extract_slug(event.entity_id) or "?"
-            device_id = get_device_id(event.entity_id, ha_config)
-            message = _redact(f"{type(exc).__name__}: {exc}", device_id)
+            entity = parse_entity_id(event.entity_id)
+            slug, device_id = (entity.slug, entity.device_id) if entity else ("?", None)
+            message = redact(f"{type(exc).__name__}: {exc}", device_id)
             logger.error(
                 "%s: %s failed for %s: %s\n%s",
                 log_prefix,
                 slug,
                 short_device(device_id),
                 message,
-                _redact("".join(traceback.format_exception(exc)).rstrip(), device_id),
+                redact("".join(traceback.format_exception(exc)).rstrip(), device_id),
             )
             stats.record_failure(slug, type(exc).__name__, message)
     return stats
 
 
-def _pending_caches() -> list[dict[tuple[int, str], Any]]:
-    from web.services.sources.ford.ha_fordpass import handlers as fp
+async def _archive_into(db: AsyncSession, event: ArchivedEvent) -> None:
+    """Copy one archived event into `db`, where trips are folded from the archive."""
+    from web.services.ingestion.raw_archive import archive_scope, state_text
 
-    return [
-        fp._pending_vehicle_status,
-        fp._pending_vehicle_status_ts,
-        fp._pending_battery_status,
-        fp._pending_battery_status_ts,
-        fp._last_trip_values,
-    ]
-
-
-async def flush_pending_status(
-    db: AsyncSession, config_id: int = SENTINEL_CONFIG_ID
-) -> int:
-    """Write the status fields still batched for `config_id`; returns devices flushed.
-
-    Live ingestion flushes on `lastrefresh` or a 30 s wall-clock timeout, so a
-    replay that finishes faster than that would otherwise drop the last batch.
-    """
-    from web.services.sources.ford.ha_fordpass import handlers as fp
-
-    devices = {
-        key[1]
-        for cache in (fp._pending_vehicle_status, fp._pending_battery_status)
-        for key in cache
-        if key[0] == config_id
-    }
-    for device_id in sorted(devices):
-        await fp._flush_vehicle_status(device_id, db, config_id=config_id)
-        await fp._flush_battery_status(device_id, db, config_id=config_id)
-    return len(devices)
-
-
-def purge_pending_state(config_id: int = SENTINEL_CONFIG_ID) -> None:
-    """Drop replay's batched status and last-trip entries without writing them."""
-    for cache in _pending_caches():
-        for key in [k for k in cache if k[0] == config_id]:
-            cache.pop(key, None)
+    device_id, slug = archive_scope(event.entity_id) or (None, None)
+    db.add(
+        HARawEvent(
+            entity_id=event.entity_id,
+            device_id=device_id,
+            slug=slug,
+            state=state_text(event.payload),
+            payload=event.payload,
+            ha_unit_system=(event.ha_config or {}).get("unit_system"),
+            recorded_at=event.recorded_at,
+            source_system=SourceSystem.HA_FORDPASS,
+        )
+    )
+    await db.flush()
 
 
 async def replay_archive(
@@ -272,24 +213,29 @@ async def replay_archive(
     until: datetime | None = None,
     device_id: str | None = None,
     slugs: Iterable[str] | None = None,
-    config_id: int = SENTINEL_CONFIG_ID,
     fallback_config: dict[str, Any] | None = None,
+    copy_archive: bool = False,
 ) -> ReplayStats:
-    """Replay an archive window into `db`: read, dispatch each event, flush the rest.
+    """Replay an archive window into `db`; the caller commits it.
 
-    `read_sessions` is a session factory for the archive (it may be the same
-    database as `db` or another one). The caller commits `db`.
+    `read_sessions` is a session factory for the archive. When that is
+    another database than `db`, set `copy_archive`: each event is stored in
+    `db` before it is ingested, because a trip is folded from the archived
+    samples of its drive.
     """
+    from web.services.sources.ford.ha_fordpass.adapter import ingest_event
+
+    async def copy_then_ingest(event: ArchivedEvent, ctx: IngestContext, session: AsyncSession):
+        await _archive_into(session, event)
+        await ingest_event(event.entity_id, event.payload, ctx, session)
+
     async with read_sessions() as archive:
-        stats = await replay_events(
+        return await replay_events(
             fetch_archive(
                 archive, since=since, until=until, device_id=device_id, slugs=slugs
             ),
             db,
             fallback_config=fallback_config,
-            config_id=config_id,
+            dispatch=copy_then_ingest if copy_archive else None,
             log_prefix="archive-replay",
         )
-    await flush_pending_status(db, config_id)
-    purge_pending_state(config_id)
-    return stats

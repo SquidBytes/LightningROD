@@ -12,7 +12,9 @@ Supported source units (target in parens):
     kmh, mph        -> km/h
     degC, degF      -> degC
     kWh, Wh         -> kWh
+    kW, W           -> kW
     s, seconds      -> s (passthrough)
+    %, V, A, Nm, deg/s  (already SI, passthrough)
 """
 
 import logging
@@ -28,7 +30,10 @@ class UnknownSourceUnit(ValueError):
 
 # Conversion constants — SI-exact where possible
 _MILES_TO_KM = 1.609344
-# Wh -> kWh is exactly 1/1000 (no constant needed)
+# Wh -> kWh and W -> kW are exactly 1/1000 (no constant needed)
+_PASSTHROUGH = frozenset(
+    {"km", "kmh", "degC", "kWh", "kW", "s", "seconds", "%", "V", "A", "Nm", "deg/s"}
+)
 
 
 def to_metric(value, source_unit: str) -> float | None:
@@ -44,7 +49,7 @@ def to_metric(value, source_unit: str) -> float | None:
     unit = source_unit.strip() if isinstance(source_unit, str) else ""
 
     # --- passthrough (already metric) ---
-    if unit in ("km", "kmh", "degC", "kWh", "s", "seconds"):
+    if unit in _PASSTHROUGH:
         return numeric
 
     # --- distance ---
@@ -58,7 +63,7 @@ def to_metric(value, source_unit: str) -> float | None:
         return (numeric - 32.0) * 5.0 / 9.0
 
     # --- energy ---
-    if unit == "Wh":
+    if unit in ("Wh", "W"):
         return numeric / 1000.0
 
     raise UnknownSourceUnit(

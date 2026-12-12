@@ -324,4 +324,4 @@ def load_declared_mappings() -> list[DataMapping]:
     """Import and return ``DATA_MAP`` from the HA Fordpass adapter."""
     from web.services.sources.ford.ha_fordpass.adapter import DATA_MAP
 
-    return list(DATA_MAP)
+    return list(DATA_MAP.values())

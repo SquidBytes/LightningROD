@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -12,18 +11,38 @@ from sqlalchemy import select
 from db.models.trip_metrics import EVTripMetrics
 from tests.factories.trips import TripFactory
 from tests.test_fcon.payloads import telemetry
-from web.services.pipeline.trips import PRECEDENCE, merge_changes
+from tests.test_ha_fordpass.states import (
+    METRIC,
+    deliver,
+    entity_id,
+    events_state,
+    metrics_state,
+)
+from web.services.pipeline.context import IngestContext
+from web.services.pipeline.trips import PRECEDENCE, compute_trip_id, merge_changes
 from web.services.source_system import SourceSystem
 from web.services.sources.ford.fcon import adapter as fcon_adapter
 from web.services.sources.ford.fcon.raw_store import FconRawArchive
-from web.services.sources.ford.ha_fordpass import handlers as fp_handlers
-from web.services.sources.ford.ha_fordpass.adapter import process_sample as ha_process
+from web.services.sources.ford.ha_fordpass import adapter as ha_adapter
 
 VIN = "YOURVIN0000000001"
 DEVICE = VIN.lower()
 T0 = datetime(2026, 9, 1, 8, 0, tzinfo=UTC)
-HA_CONFIG = {"unit_system": "metric"}
-KEYOFF = (T0 + timedelta(minutes=25, seconds=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+FCON = IngestContext("fcon", 1)
+# Ford stamps its trip record half a minute after the ignition went off.
+KEY_OFF = T0 + timedelta(minutes=25, seconds=30)
+KEYOFF = KEY_OFF.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+# (minutes, ignition, odometer, other metrics): what Ford reported during the drive.
+DRIVE = (
+    (-5, "OFF", 1000.0, {}),
+    (0, "ON", 1000.0, {"xevBatteryEnergyRemaining": 80.0}),
+    (10, "ON", 1006.0, {"brakeTorque": 500.0}),
+    (20, "ON", 1012.0, {}),
+    (25, "OFF", 1013.0, {"xevBatteryEnergyRemaining": 77.4, "outsideTemperature": 24.0}),
+)
+# Regen as Home Assistant's metrics entity carried it at switch-off.
+HA_REGEN = {"tripXevBatteryChargeRegenerated": 2.0, "tripXevBatteryRangeRegenerated": 3.0}
 
 
 def _iso(minutes: float) -> str:
@@ -36,68 +55,42 @@ def _fcon(minutes: float, ignition: str, odometer: float, **values) -> dict:
     return p
 
 
-FCON_DRIVE = [
-    _fcon(-5, "OFF", 1000.0),
-    _fcon(0, "ON", 1000.0, xevBatteryEnergyRemaining=80.0),
-    _fcon(10, "ON", 1006.0, brakeTorque=500.0),
-    _fcon(20, "ON", 1012.0),
-    _fcon(25, "OFF", 1013.0, xevBatteryEnergyRemaining=77.4, outsideTemperature=24.0),
-]
-
-
-def _events_state() -> tuple[str, dict]:
-    ts = (T0 + timedelta(minutes=25, seconds=30)).isoformat()
-    trip = {
-        "distance_traveled": 12.6, "energy_consumed": 2400.0, "trip_duration": 1510.0,
-        "ambient_temperature": 22.0, "cabin_temperature": 21.0,
-        "outside_air_ambient_temperature": 20.0,
-    }
-    return f"sensor.fordpass_{DEVICE}_events", {
-        "state": "key_off", "last_changed": ts, "last_updated": ts,
-        "attributes": {"customEvents": {"xev-key-off-trip-segment-data": {
-            "updateTime": KEYOFF,
-            "oemData": {"trip_data": {"stringArrayValue": [json.dumps(trip)]}},
-        }}},
-    }
-
-
-def _elveh_state() -> dict:
-    ts = (T0 + timedelta(minutes=25, seconds=40)).isoformat()
-    return {
-        "state": "300", "last_changed": ts, "last_updated": ts,
-        "attributes": {
-            "unit_of_measurement": "km",
-            "tripDistanceTraveled": 12.6, "tripDuration": "0:25:10",
-            "tripEnergyConsumed": 2.4, "tripDrivingScore": 88.0, "tripSpeedScore": 80.0,
-            "tripAccelerationScore": 75.0, "tripDecelerationScore": 70.0,
-            "tripRangeRegenerated": 3.0, "tripElectricalEfficiency": 90.0,
-            "tripUpdateTime": KEYOFF,
-        },
-    }
+FCON_DRIVE = [_fcon(minutes, ignition, odometer, **values) for minutes, ignition, odometer, values in DRIVE]
 
 
 async def _feed_fcon(db) -> None:
     archive = FconRawArchive()
     for p in FCON_DRIVE:
         if await archive.store(db, 1, "telemetry", p, T0):
-            await fcon_adapter.process_sample("telemetry", p, db, {"config_id": 1})
+            await fcon_adapter.process_sample("telemetry", p, db, FCON)
     await db.flush()
 
 
-async def _feed_ha(db, *, elveh_first: bool = False) -> None:
-    fp_handlers._last_trip_values.clear()
-    entity, events = _events_state()
+def _ha_states(distance: float = 12.6) -> list[tuple[str, dict]]:
+    """The drive as Home Assistant's metrics entity reported it, then Ford's trip record."""
+    states = []
+    for minutes, ignition, odometer, values in DRIVE:
+        regen = HA_REGEN if minutes == 25 else {}
+        at = T0 + timedelta(minutes=minutes)
+        states.append(("metrics", metrics_state(at, ignition, odometer, **values, **regen)))
+    record = events_state(
+        KEY_OFF, sent=KEY_OFF + timedelta(seconds=10), distance=distance, energy_wh=2400.0, duration=1510.0
+    )
+    return [*states, ("events", record)]
 
-    async def events_step():
-        await ha_process(entity, events, db, HA_CONFIG)
-        await db.flush()
 
-    async def elveh_step():
-        await fp_handlers.handle_battery_status("elveh", _elveh_state(), HA_CONFIG, DEVICE, db)
-        await db.flush()
+async def _feed_ha(db, *, record_first: bool = False, distance: float = 12.6) -> None:
+    states = _ha_states(distance)
+    for slug, state in [states[-1], *states[:-1]] if record_first else states:
+        await deliver(db, slug, state, device_id=DEVICE)
+    await db.flush()
 
-    for step in ((elveh_step, events_step) if elveh_first else (events_step, elveh_step)):
-        await step()
+
+async def _refeed_ha(db) -> None:
+    """The same states again, as a replay hands them over: nothing new is archived."""
+    for slug, state in _ha_states():
+        await ha_adapter.ingest_event(entity_id(slug, DEVICE), state, METRIC, db)
+    await db.flush()
 
 
 async def _trips(db) -> list[EVTripMetrics]:
@@ -125,7 +118,6 @@ def _snapshot(row: EVTripMetrics) -> dict:
         "ambient_temp": _f(row.ambient_temp), "cabin_temp": _f(row.cabin_temp),
         "outside_air_temp": _f(row.outside_air_temp),
         "charge_regenerated": _f(row.charge_regenerated), "range_regenerated": _f(row.range_regenerated),
-        "electrical_efficiency": _f(row.electrical_efficiency),
         "brake_torque": _f(row.brake_torque), "source_system": row.source_system,
         "trip_id": row.trip_id,
     }
@@ -138,28 +130,27 @@ EXPECTED = {
     "end_time": T0 + timedelta(minutes=25), "duration": 1510.0,
     "distance": 12.6, "energy_consumed": 2.4, "efficiency": 5.25,
     "odometer_start": 1000.0, "odometer_end": 1013.0,
-    "ambient_temp": 22.0, "cabin_temp": 21.0, "outside_air_temp": 20.0,
-    "charge_regenerated": 88.0, "range_regenerated": 3.0, "electrical_efficiency": 90.0,
+    # The three temperatures of Ford's trip record.
+    "ambient_temp": 23.0, "cabin_temp": 21.0, "outside_air_temp": 24.0,
+    "charge_regenerated": 2.0, "range_regenerated": 3.0,
     "brake_torque": 500.0, "source_system": SourceSystem.HA_FORDPASS,
 }
 
 
 @pytest.mark.db
-@pytest.mark.parametrize("order", ["ha_then_fcon", "fcon_then_ha", "fcon_then_elveh_first"])
+@pytest.mark.parametrize("order", ["ha_then_fcon", "fcon_then_ha", "fcon_then_ha_record_first"])
 async def test_both_orders_give_one_merged_row(db_session, order):
     if order == "ha_then_fcon":
         await _feed_ha(db_session)
         await _feed_fcon(db_session)
     else:
         await _feed_fcon(db_session)
-        await _feed_ha(db_session, elveh_first=order == "fcon_then_elveh_first")
+        await _feed_ha(db_session, record_first=order == "fcon_then_ha_record_first")
     [row] = await _trips(db_session)
     got = _snapshot(row)
     trip_id = got.pop("trip_id")
     assert got == EXPECTED
-    # HA's id derives from the vehicle's own trip timestamp, whoever came first.
-    from web.services.sources.ford.ha_fordpass.adapter import compute_trip_id
-
+    # The id of Ford's own trip record, whoever came first.
     assert trip_id == compute_trip_id(DEVICE, KEYOFF)
 
 
@@ -170,8 +161,8 @@ async def test_rerunning_either_source_is_idempotent(db_session):
     [before] = await _trips(db_session)
     snap = _snapshot(before)
     for p in FCON_DRIVE:
-        await fcon_adapter.process_sample("telemetry", p, db_session, {"config_id": 1})
-    await _feed_ha(db_session)
+        await fcon_adapter.process_sample("telemetry", p, db_session, FCON)
+    await _refeed_ha(db_session)
     [after] = await _trips(db_session)
     assert _snapshot(after) == snap
 
@@ -249,24 +240,13 @@ def test_fcon_odometer_checks_ha_distance(ha_km, stored, warns, fcon_first, capl
         assert f"{ha_km:.3f}" in warnings[0].getMessage()
 
 
-def _twin_events() -> tuple[str, dict]:
-    """HA's events trip with its km distance converted a second time."""
-    entity, state = _events_state()
-    seg = state["attributes"]["customEvents"]["xev-key-off-trip-segment-data"]
-    trip = json.loads(seg["oemData"]["trip_data"]["stringArrayValue"][0])
-    trip["distance_traveled"] = 13.0 * 1.609344
-    seg["oemData"]["trip_data"]["stringArrayValue"] = [json.dumps(trip)]
-    return entity, state
-
-
 @pytest.mark.db
 @pytest.mark.parametrize("ha_first", [True, False])
 async def test_ha_twin_distance_is_never_stored(db_session, ha_first):
+    """A trip record whose km were converted a second time loses to the odometer."""
+
     async def ha():
-        fp_handlers._last_trip_values.clear()
-        entity, events = _twin_events()
-        await ha_process(entity, events, db_session, HA_CONFIG)
-        await db_session.flush()
+        await _feed_ha(db_session, distance=13.0 * 1.609344)
 
     steps = (ha, lambda: _feed_fcon(db_session))
     for step in steps if ha_first else reversed(steps):

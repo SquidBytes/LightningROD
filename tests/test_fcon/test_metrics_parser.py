@@ -69,8 +69,8 @@ def test_empty_metrics_yield_no_rows():
 
 
 def test_same_map_attributes_to_either_source():
-    http = data_map(SourceRef("telemetry", SourceKind.HTTP_ENDPOINT))
-    ha = data_map(SourceRef("sensor.fordpass_{vin}_metrics", SourceKind.HA_ENTITY))
+    http = data_map(SourceRef("telemetry", SourceKind.HTTP_ENDPOINT)).values()
+    ha = data_map(SourceRef("sensor.fordpass_{vin}_metrics", SourceKind.HA_ENTITY)).values()
     assert [m.source_field for m in http] == [m.source_field for m in ha]
     assert {m.key for m in http}.isdisjoint({m.key for m in ha})
     speed = next(m for m in http if m.source_field == "speed")

@@ -162,7 +162,6 @@ async def seed(db: AsyncSession) -> int:
         # but supply our correlated computed values for realism.
         _dist_mapping_check = seeder.value_for("ev_trip_metrics", "distance")  # noqa: F841
         _energy_mapping_check = seeder.value_for("ev_trip_metrics", "energy_consumed")  # noqa: F841
-        _efficiency_mapping_check = seeder.value_for("ev_trip_metrics", "efficiency")  # noqa: F841
         _range_regen_mapping_check = seeder.value_for(
             "ev_trip_metrics", "range_regenerated"
         )  # noqa: F841

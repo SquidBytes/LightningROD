@@ -8,6 +8,7 @@ regen and scores. Manual and imported trips are never changed.
 from __future__ import annotations
 
 import logging
+import uuid
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -53,6 +54,25 @@ SCORE_FIELDS: tuple[str, ...] = (
 # captures show no key-on/off lag in the odometer, so nothing is added for timing.
 DISTANCE_TOLERANCE_KM = 1.0
 
+# Never change: every stored trip id made from a source's own trip record is
+# derived from it, and db/migrations/versions/p34_battery_trips_overhaul.py
+# carries the same value.
+LIGHTNINGROD_TRIP_NAMESPACE = uuid.UUID("a1b2c3d4-e5f6-4a5b-9c8d-7e6f5a4b3c20")
+
+
+def compute_trip_id(device_id: str | None, trip_update_time: str | None) -> uuid.UUID | None:
+    """The id of a drive a source reports with its own end time; None without one."""
+    if not device_id or not trip_update_time:
+        return None
+    return uuid.uuid5(LIGHTNINGROD_TRIP_NAMESPACE, f"{device_id}|{trip_update_time}")
+
+
+def derived_trip_id(source_system: str, device_id: str, start: datetime) -> uuid.UUID:
+    """The id of a drive folded from samples; the same drive re-derived keeps its row."""
+    return uuid.uuid5(
+        uuid.NAMESPACE_URL, f"lightningrod:{source_system}-trip:{device_id}|{start.isoformat()}"
+    )
+
 
 def _odometer_delta(row: dict) -> float | None:
     start, end = row.get("odometer_start"), row.get("odometer_end")
@@ -62,11 +82,11 @@ def _odometer_delta(row: dict) -> float | None:
 
 
 def checked_distance(current: dict, incoming: dict, incoming_source: str) -> Any:
-    """HA's precise distance when FordConnect's odometer confirms it, else FordConnect's.
+    """A trip record's precise distance when the odometer confirms it, else the odometer's.
 
-    HA has converted distances twice before (the x1.609 twins); the odometer
-    cannot be converted, so it is the referee. Only an FCON row reaches here
-    with HA incoming, and HA rows with FCON incoming, so each side is known.
+    Distances have been converted twice before (the x1.609 twins); the
+    odometer cannot be converted, so it is the referee. The side that is not
+    FordConnect's is the record: FordConnect has none.
     """
     fcon_side, ha_side = (incoming, current) if incoming_source == SourceSystem.FCON else (current, incoming)
     reference = _odometer_delta(fcon_side)
@@ -89,7 +109,7 @@ def checked_distance(current: dict, incoming: dict, incoming_source: str) -> Any
 PRECEDENCE: dict[str, Rule] = {
     "trip_id": Rule(SourceSystem.HA_FORDPASS, "HA's id is derived from the vehicle's own trip timestamp"),
     "start_time": Rule(SourceSystem.FCON, "recomputed as end_time minus duration once both are merged"),
-    "end_time": Rule(SourceSystem.FCON, "ignition-off from the TCU; HA's elveh path stamps receipt time"),
+    "end_time": Rule(SourceSystem.FCON, "ignition-off from the vehicle; a trip record's time trails it by seconds"),
     "duration": Rule(SourceSystem.HA_FORDPASS, "the vehicle's own count; FCON's starts at its first ON poll"),
     "distance": Rule(
         SourceSystem.HA_FORDPASS, "HA's decimals if the FCON odometer agrees, else FCON", resolve=checked_distance
@@ -97,15 +117,15 @@ PRECEDENCE: dict[str, Rule] = {
     "odometer_start": Rule(SourceSystem.FCON, "read at the boundary; HA picks the nearest status row"),
     "odometer_end": Rule(SourceSystem.FCON, "read at the boundary; HA picks the nearest status row"),
     "energy_consumed": Rule(SourceSystem.HA_FORDPASS, "measured by the vehicle; FCON's is a pack-estimate delta"),
-    "range_regenerated": Rule(SourceSystem.HA_FORDPASS, "elveh is canonical for regen"),
-    "ambient_temp": Rule(SourceSystem.HA_FORDPASS, "events trip summary is canonical for temperatures"),
-    "cabin_temp": Rule(SourceSystem.HA_FORDPASS, "events trip summary is canonical for temperatures"),
-    "outside_air_temp": Rule(SourceSystem.HA_FORDPASS, "events trip summary is canonical for temperatures"),
-    "charge_regenerated": Rule(SourceSystem.HA_FORDPASS, "elveh is canonical for regen"),
-    "speed_score": Rule(SourceSystem.HA_FORDPASS, "elveh is canonical for scores"),
-    "acceleration_score": Rule(SourceSystem.HA_FORDPASS, "elveh is canonical for scores"),
-    "deceleration_score": Rule(SourceSystem.HA_FORDPASS, "elveh is canonical for scores"),
-    "electrical_efficiency": Rule(SourceSystem.HA_FORDPASS, "elveh is canonical for scores"),
+    "range_regenerated": Rule(SourceSystem.HA_FORDPASS, "read from Ford's metrics as the drive ends"),
+    "ambient_temp": Rule(SourceSystem.HA_FORDPASS, "Ford's trip record is canonical for temperatures"),
+    "cabin_temp": Rule(SourceSystem.HA_FORDPASS, "Ford's trip record is canonical for temperatures"),
+    "outside_air_temp": Rule(SourceSystem.HA_FORDPASS, "Ford's trip record is canonical for temperatures"),
+    "charge_regenerated": Rule(SourceSystem.HA_FORDPASS, "read from Ford's metrics as the drive ends"),
+    "speed_score": Rule(SourceSystem.HA_FORDPASS, "read from Ford's metrics as the drive ends"),
+    "acceleration_score": Rule(SourceSystem.HA_FORDPASS, "read from Ford's metrics as the drive ends"),
+    "deceleration_score": Rule(SourceSystem.HA_FORDPASS, "read from Ford's metrics as the drive ends"),
+    "electrical_efficiency": Rule(SourceSystem.HA_FORDPASS, "read from Ford's metrics as the drive ends"),
     "start_location_id": Rule(SourceSystem.FCON, "resolved from a measured GPS fix"),
     "end_location_id": Rule(SourceSystem.FCON, "resolved from a measured GPS fix"),
     "brake_torque": Rule(SourceSystem.FCON, "only FordConnect reports it"),
@@ -168,7 +188,8 @@ def is_same_drive(row_a: dict, row_b: dict) -> bool:
     if dist_a is not None and dist_b is not None:
         smaller, larger = sorted((float(dist_a), float(dist_b)))
         twin = smaller > 0 and RATIO_BAND[0] <= larger / smaller <= RATIO_BAND[1]
-        if not (twin or _measurements_agree(dist_a, dist_b)):
+        within_odometer = larger - smaller <= DISTANCE_TOLERANCE_KM
+        if not (twin or within_odometer or _measurements_agree(dist_a, dist_b)):
             return False
     return is_unit_twin(row_a, row_b)
 
@@ -238,29 +259,53 @@ def _enrich(row: EVTripMetrics, values: dict[str, Any]) -> None:
 
 
 async def enrich_newest_trip(db: AsyncSession, obs: Observation) -> EVTripMetrics | None:
-    """Put regen and scores from a `metrics` reading on the drive they describe.
+    """Put regen and scores from a status reading on the drive they describe.
 
-    Ford reports them for "the latest trip" with no trip id, so only a reading
-    taken as a stored trip ended is applied. Any other reading may describe a
-    drive whose row does not exist yet, and is dropped; the source delivers
-    the same reading again on its next refresh.
+    The source reports them for "the latest trip" with no trip id, so only a
+    reading taken during a stored trip, or as it ended, is applied. Any other
+    reading may describe a drive whose row does not exist yet, and is
+    dropped; the source delivers the same reading again on its next refresh.
     """
     at = utc(obs.recorded_at)
     slack = timedelta(seconds=END_TIME_WINDOW_SECONDS)
+    # The first trip that had not ended well before the reading was taken.
     trip = await db.scalar(
         select(EVTripMetrics)
-        .where(
-            EVTripMetrics.device_id == obs.device_id,
-            EVTripMetrics.end_time >= at - slack,
-            EVTripMetrics.end_time <= at + slack,
-        )
-        .order_by(EVTripMetrics.end_time.desc())
+        .where(EVTripMetrics.device_id == obs.device_id, EVTripMetrics.end_time >= at - slack)
+        .order_by(EVTripMetrics.end_time)
         .limit(1)
     )
-    if trip is None or not is_mergeable(trip):
+    if trip is None or trip.end_time is None or not is_mergeable(trip):
+        return None
+    ended: datetime = utc(trip.end_time)
+    began: datetime = utc(trip.start_time) if trip.start_time is not None else ended - slack
+    if not began <= at <= ended + slack:
         return None
     _enrich(trip, obs.values)
     return trip
+
+
+async def apply_trip_record(db: AsyncSession, obs: TripObservation) -> EVTripMetrics | None:
+    """Put a source's own record of a drive on the trip already stored for it.
+
+    The record merges through `PRECEDENCE` whatever the row is labelled, so
+    the result does not depend on which source's drive it met first: its
+    duration, energy and temperatures win, its distance wins when the
+    odometer agrees, and ignition-off stays the end. The trip takes the
+    record's id, so the same record delivered again finds it. A record with
+    no stored drive is dropped: it adds detail and never makes a trip.
+    """
+    source, values = obs.source_system, obs.values
+    # A stored drive's energy may be a pack-estimate delta, too coarse to
+    # tell drives apart; time and distance decide.
+    candidate = {k: v for k, v in values.items() if k != "energy_consumed"}
+    existing = await db.scalar(
+        select(EVTripMetrics).where(EVTripMetrics.trip_id == obs.trip_id)
+    ) or await find_same_drive(db, {"device_id": obs.device_id, **candidate})
+    if existing is None or not is_mergeable(existing):
+        return None
+    apply_merge(existing, {**values, "trip_id": obs.trip_id, "source_system": source}, source)
+    return existing
 
 
 async def upsert_trip(db: AsyncSession, obs: TripObservation) -> EVTripMetrics | None:

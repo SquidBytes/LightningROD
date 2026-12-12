@@ -15,11 +15,15 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from db.models.battery_status import EVBatteryStatus
 from db.models.charging_session import EVChargingSession
+from db.models.vehicle_status import EVVehicleStatus
 from web.queries.locations import get_location_defaults, resolve_location
 from web.queries.sessions import find_matching_sessions
+from web.queries.settings import resolve_network
 from web.queries.trips import nearest_gps
 from web.services.pipeline.observation import INGEST_SCHEMA_VERSION, SessionObservation
+from web.services.pipeline.status import nearest_reading
 from web.services.source_merge import (
     Rule,
     is_km_mile_twin,
@@ -80,10 +84,10 @@ SESSION_PRECEDENCE: dict[str, Rule] = {
     "charging_voltage": Rule(SourceSystem.FCON, "only telemetry reports charger volts"),
     "charging_amperage": Rule(SourceSystem.FCON, "only telemetry reports charger amps"),
     "estimated_end_utc": Rule(SourceSystem.FCON, "only telemetry reports time-to-full"),
-    "battery_temp_start": Rule(SourceSystem.FCON, "read at the start; HA reuses one cached value"),
-    "battery_temp_end": Rule(SourceSystem.FCON, "read at the end; HA reuses one cached value"),
-    "ambient_temp_start": Rule(SourceSystem.FCON, "read at the start; HA reuses one cached value"),
-    "ambient_temp_end": Rule(SourceSystem.FCON, "read at the end; HA reuses one cached value"),
+    "battery_temp_start": Rule(SourceSystem.FCON, "read at the start; the log carries no temperature"),
+    "battery_temp_end": Rule(SourceSystem.FCON, "read at the end; the log carries no temperature"),
+    "ambient_temp_start": Rule(SourceSystem.FCON, "read at the start; the log carries no temperature"),
+    "ambient_temp_end": Rule(SourceSystem.FCON, "read at the end; the log carries no temperature"),
     "location_id": Rule(KEEP, _CURATED),
     "location_name": Rule(KEEP, _CURATED),
     "location_type": Rule(KEEP, _CURATED),
@@ -144,14 +148,44 @@ async def _measured_position(
     return await nearest_gps(db, obs.device_id, obs.values["session_start_utc"]) or (None, None)
 
 
+# Session column -> (the status column that measures it, which end of the charge).
+_TEMPERATURES = {
+    "battery_temp_start": (EVBatteryStatus.hv_battery_temperature, "session_start_utc"),
+    "battery_temp_end": (EVBatteryStatus.hv_battery_temperature, "session_end_utc"),
+    "ambient_temp_start": (EVVehicleStatus.outside_temperature, "session_start_utc"),
+    "ambient_temp_end": (EVVehicleStatus.outside_temperature, "session_end_utc"),
+}
+
+
+async def _temperatures(
+    db: AsyncSession, obs: SessionObservation, row: EVChargingSession | None
+) -> dict[str, float]:
+    """Temperatures the source did not measure, from the status rows nearest each end."""
+    found: dict[str, float] = {}
+    for column, (reading, end) in _TEMPERATURES.items():
+        at = obs.values.get(end)
+        known = obs.values.get(column) is not None or getattr(row, column, None) is not None
+        if known or at is None:
+            continue
+        if (value := await nearest_reading(db, reading, obs.device_id, at)) is not None:
+            found[column] = value
+    return found
+
+
 async def _location_fields(
     db: AsyncSession, obs: SessionObservation, lat: float | None, lon: float | None
 ) -> dict[str, Any]:
     """Place columns from the resolved location; the source's own name is only a fallback."""
+    network_id = await resolve_network(
+        db, network_name=obs.network_name, source_system=obs.source_system
+    )
     location_id = await resolve_location(
         db,
         latitude=lat,
         longitude=lon,
+        address=obs.values.get("address"),
+        network_id=network_id,
+        network_name=obs.network_name,
         location_name=obs.location_name,
         source_system=obs.source_system,
     )
@@ -160,7 +194,7 @@ async def _location_fields(
         "location_id": location_id,
         "location_name": defaults.location_name or obs.location_name,
         "location_type": defaults.location_type,
-        "network_id": defaults.network_id,
+        "network_id": defaults.network_id or network_id,
         "charge_type": obs.values.get("charge_type") or defaults.charge_type,
         "stall_id": defaults.stall_id,
         "evse_voltage": defaults.evse_voltage,
@@ -170,53 +204,68 @@ async def _location_fields(
     }
 
 
-async def upsert_session(db: AsyncSession, obs: SessionObservation) -> EVChargingSession | None:
-    """Store one charge; returns its row, or None when a protected session already records it."""
-    source = obs.source_system
-    start = obs.values["session_start_utc"]
-    lat, lon = await _measured_position(db, obs)
-    values = {**obs.values, "latitude": lat, "longitude": lon}
-
-    existing = await db.scalar(
+async def _same_charge(
+    db: AsyncSession, obs: SessionObservation
+) -> tuple[EVChargingSession | None, EVChargingSession | None, int | None]:
+    """(this source's own row, another source's row to merge into, a protected row's id)."""
+    source, start = obs.source_system, obs.values["session_start_utc"]
+    own = await db.scalar(
         select(EVChargingSession).where(
             EVChargingSession.device_id == obs.device_id,
             EVChargingSession.source_system == source,
             EVChargingSession.session_start_utc == start,
         )
     )
-    target = existing
-    if target is None:
-        others = [
-            m
-            for m in await find_matching_sessions(db, obs.device_id, start, values.get("energy_kwh"))
-            if m[1] != source
-        ]
-        other_id = next((mid for mid, other in others if other in INGESTED), None)
-        if other_id is not None:
-            target = await db.get(EVChargingSession, other_id)
-        elif others:
-            logger.info("%s session matches protected session %s; not written", source, others[0][0])
-            return None
+    if own is not None:
+        return own, None, None
+    matches = await find_matching_sessions(db, obs.device_id, start, obs.values.get("energy_kwh"))
+    for wanted in ((source,), INGESTED):
+        match_id = next((mid for mid, other in matches if other in wanted), None)
+        if match_id is not None:
+            row = await db.get(EVChargingSession, match_id)
+            return (row, None, None) if wanted == (source,) else (None, row, None)
+    return None, None, matches[0][0] if matches else None
+
+
+async def upsert_session(db: AsyncSession, obs: SessionObservation) -> EVChargingSession | None:
+    """Store one charge; returns its row, or None when it is not written.
+
+    A manual or imported session is never changed. A charge that repeats one
+    is dropped, unless it is the source's own record: that is stored beside
+    it and flagged for the review queue.
+    """
+    source = obs.source_system
+    lat, lon = await _measured_position(db, obs)
+    values = {**obs.values, "latitude": lat, "longitude": lon}
+    own, other, protected_id = await _same_charge(db, obs)
+    if protected_id is not None and not obs.is_source_record:
+        logger.info("%s session matches protected session %s; not written", source, protected_id)
+        return None
+    target = own or other
+    values.update(await _temperatures(db, obs, target))
 
     # Resolve a place only when the row does not already have one, so a merge
     # or re-parse never creates a stray unverified location.
     if target is None or target.location_id is None:
         values.update(await _location_fields(db, obs, lat, lon))
 
-    if existing is not None:
-        refresh_own_row(existing, values)
-        return existing
-    if target is not None:
-        apply_session_merge(target, {**values, "source_system": source}, source)
-        return target
+    if own is not None:
+        refresh_own_row(own, values)
+        return own
+    if other is not None:
+        apply_session_merge(other, {**values, "source_system": source}, source)
+        return other
 
+    values.setdefault("original_timestamp", values["session_start_utc"])
     session = EVChargingSession(
         device_id=obs.device_id,
         source_system=source,
         is_complete=True,
         recorded_at=obs.recorded_at,
-        original_timestamp=start,
         ingest_schema_version=INGEST_SCHEMA_VERSION.get(source),
+        duplicate_of_id=protected_id,
+        needs_review=protected_id is not None,
+        review_type="duplicate" if protected_id is not None else None,
         **values,
     )
     db.add(session)

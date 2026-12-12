@@ -95,17 +95,6 @@
                 <p class="text-base-content/50 text-xs mt-0.5">From the FordPass integration.</p>
             </div>
 
-            <label class="form-control w-full">
-                <div class="label"><span class="label-text font-semibold">VIN Override</span></div>
-                <input type="text" name="ha_vin_override"
-                       value="{{ card.config.ha_vin_override if card.config and card.config.ha_vin_override else '' }}"
-                       placeholder="Auto-detected from entity IDs"
-                       class="input input-bordered w-full">
-                <div class="label">
-                    <span class="label-text-alt text-base-content/40">Leave blank to detect it from entity names.</span>
-                </div>
-            </label>
-            <br>
             <label class="form-control w-full max-w-xs">
                 <div class="label"><span class="label-text font-semibold">Unit System</span></div>
                 <select name="ha_unit_system" class="select select-bordered w-full">

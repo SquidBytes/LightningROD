@@ -10,13 +10,16 @@ from sqlalchemy import select
 from db.models.location import EVLocation
 from db.models.trip_metrics import EVTripMetrics
 from tests.test_fcon.payloads import telemetry
+from web.services.pipeline.context import IngestContext
 from web.services.pipeline.derive import TripSample, derive_trip
+from web.services.pipeline.trips import derived_trip_id
 from web.services.sources.ford.fcon import adapter
 from web.services.sources.ford.fcon.raw_store import FconRawArchive
 from web.services.sources.ford.samples import trip_sample
 
 T0 = datetime(2026, 8, 30, 7, 48, tzinfo=UTC)
 DEVICE = "your_vin_000000001"
+FCON = IngestContext("fcon", 1)
 ACTUAL = {"location": {"lat": 10.0, "lon": 20.0, "alt": 5.0}, "gpsDimension": "DIM_3D", "gpsCoordinateMethod": "ACTUAL"}
 
 
@@ -122,7 +125,7 @@ async def _feed(db, payloads: list[dict]):
     archive = FconRawArchive()
     for p in payloads:
         if await archive.store(db, 1, "telemetry", p, T0):
-            await adapter.process_sample("telemetry", p, db, {"config_id": 1})
+            await adapter.process_sample("telemetry", p, db, FCON)
     await db.commit()
 
 
@@ -163,6 +166,21 @@ async def test_switching_off_mid_journey_splits(db_session):
 
 
 @pytest.mark.db
+async def test_a_drive_longer_than_one_archive_read_is_still_one_trip(db_session):
+    """The archive is read back in growing batches; 40 samples span the first three."""
+    driving = [_payload(m, "ON", 1000.0 + m) for m in range(40)]
+    await _feed(db_session, [_payload(-5, "OFF", 1000.0), *driving, _payload(40, "OFF", 1040.0)])
+    trip = (await db_session.execute(
+        select(EVTripMetrics).where(EVTripMetrics.device_id == DEVICE)
+    )).scalar_one()
+    assert float(trip.distance) == 40.0
+    assert (float(trip.odometer_start), float(trip.odometer_end)) == (1000.0, 1040.0)
+    start = trip.start_time if trip.start_time.tzinfo else trip.start_time.replace(tzinfo=UTC)
+    assert start == T0
+    assert trip.trip_id == derived_trip_id("fcon", DEVICE, T0)
+
+
+@pytest.mark.db
 async def test_stored_trip_counts_from_the_reading_before_switch_on(db_session):
     await _feed(db_session, _late_first_poll())
     trip = (await db_session.execute(
@@ -177,7 +195,7 @@ async def test_stored_trip_counts_from_the_reading_before_switch_on(db_session):
 async def test_reparse_updates_rather_than_duplicates(db_session):
     journey = _journey_with_park()
     await _feed(db_session, journey)
-    await adapter.process_sample("telemetry", journey[-1], db_session, {"config_id": 1})
+    await adapter.process_sample("telemetry", journey[-1], db_session, FCON)
     await db_session.commit()
     count = len((await db_session.execute(
         select(EVTripMetrics.id).where(EVTripMetrics.device_id == DEVICE)

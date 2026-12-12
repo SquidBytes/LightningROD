@@ -8,12 +8,10 @@ from typing import Any
 
 @dataclass(frozen=True)
 class IngestContext:
+    """Built once per runtime and passed to every parse; nothing about a source lives in a module."""
+
     source_system: str
     config_id: int | None = None
-    # Only Home Assistant localizes values; None means the payload is SI.
-    unit_system: str | None = None
-
-    @classmethod
-    def from_config(cls, source_system: str, source_config: dict[str, Any] | None) -> IngestContext:
-        config = source_config or {}
-        return cls(source_system, config.get("config_id"), config.get("unit_system"))
+    # Home Assistant's unit_system, as it reports or archived it. Only Home
+    # Assistant localizes values; None means the payload is SI.
+    unit_system: Any = None

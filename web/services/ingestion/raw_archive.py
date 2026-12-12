@@ -20,17 +20,22 @@ from db.models.base import HA_INGEST_SCHEMA_VERSION
 from db.models.raw_event import HARawEvent
 from db.portable_insert import portable_insert
 from web.queries.settings import get_raw_archive_settings
-from web.services.ingestion._helpers import _get_event_timestamp
+from web.services.ingestion.ha_state import event_timestamp
 from web.services.source_system import SourceSystem
+from web.services.sources.ford.ha_fordpass.entities import (
+    SENSOR_PREFIX,
+    TRACKER_PREFIX,
+    parse_entity_id,
+)
 from web.util.timestamps import utc
 
 logger = logging.getLogger("lightningrod.ingestion.raw_archive")
 
 SOURCE_SYSTEM = SourceSystem.HA_FORDPASS
-# Entity id prefixes the archive keeps. The device tracker is here because it
-# is the only source of GPS accuracy and altitude — the gps sensor carries
-# neither, and ev_location has columns for both.
-ARCHIVED_PREFIXES = ("sensor.fordpass_", "device_tracker.fordpass_")
+# Every fordpass entity is kept, read or not: the archive is what a later
+# release re-derives from. The device tracker is the only source of GPS
+# accuracy and altitude.
+ARCHIVED_PREFIXES = (SENSOR_PREFIX, TRACKER_PREFIX)
 # Home Assistant freezes last_changed while only attributes change, so the
 # archive keys off last_updated: it advances on every update, which keeps
 # attribute-only events distinct, and a reconnect snapshot re-emits the same
@@ -46,17 +51,9 @@ FAILURE_LOG_INTERVAL = 300.0
 
 
 def archive_scope(entity_id: str) -> tuple[str, str] | None:
-    """Split a fordpass entity id into (device_id, slug); None if out of scope.
-
-    Deliberately not `extract_slug`, which gates ingestion dispatch: widening
-    that would route device_tracker events at slug handlers written for sensor
-    payloads. What the archive keeps is its own concern.
-    """
-    for prefix in ARCHIVED_PREFIXES:
-        if entity_id.startswith(prefix):
-            device_id, _, slug = entity_id[len(prefix) :].partition("_")
-            return (device_id, slug) if device_id and slug else None
-    return None
+    """(device_id, slug) of an entity the archive keeps; None if out of scope."""
+    entity = parse_entity_id(entity_id, ARCHIVED_PREFIXES)
+    return (entity.device_id, entity.slug) if entity else None
 
 
 def state_text(new_state: dict) -> str | None:
@@ -247,7 +244,7 @@ class RawEventArchive(RetentionPruner):
             # has no reason to hold.
             ha_unit_system=(ha_config or {}).get("unit_system"),
             recorded_at=(
-                utc(_get_event_timestamp(new_state, EVENT_TS_KEYS))
+                utc(event_timestamp(new_state, EVENT_TS_KEYS))
                 or datetime.now(UTC)
             ),
             config_id=config_id,

@@ -1,110 +1,115 @@
 # HA Payload Fixtures
 
-PII-scrubbed Home Assistant state payloads that lock the **unit-ingestion matrix**.
-Each fixture mirrors the shape returned by HA's `get_states` websocket API: a JSON object of the form
-`{entity_id: state_dict, ...}` where each `state_dict` has `entity_id`, `state`,
-`attributes`, `last_changed`, and `last_updated` keys.
+PII-scrubbed Home Assistant states from the ha-fordpass integration.
+
+| File | Shape | Used for |
+| ---- | ----- | -------- |
+| `*_ha_*_vehicle.json` (four) | `{entity_id: state, ...}`, as HA's `get_states` returns | The unit-ingestion matrix |
+| `charge_log_numeric.json` | One `energytransferlogentry` state | A full charge log as Ford sends it |
+| `charge_log_unavailable.json` | One `energytransferlogentry` state | The entity with no log entry (`unavailable`) |
+
+Every state has `entity_id`, `state`, `attributes`, `last_changed` and `last_updated`.
 
 ## PII Policy
 
-Per `CLAUDE.md`, **agents never commit PII**. These fixtures enforce the policy
-with placeholders:
+No fixture holds anything that identifies a person or a vehicle:
 
-| Field type   | Placeholder                         |
-| ------------ | ----------------------------------- |
-| VIN          | `YOUR_VIN` (always — never a real 17-char VIN) |
-| GPS lat/lon  | `0.0` / `0.0`                       |
-| Address      | `"123 Example St, Anytown, XX"`     |
-| Network name | `"ExampleNet"`, `"Example Charger"` |
+| Field type   | Placeholder                                   |
+| ------------ | --------------------------------------------- |
+| VIN          | `YOUR_VIN` (never a real 17-character VIN)    |
+| GPS lat/lon  | `0.0` / `0.0`                                 |
+| Address      | `123 Example St`, `Anytown`, `XX`             |
+| Network name | `ExampleNet`, `Example Charger`               |
 
-A CI grep verifies no 17-character VIN-shaped strings leak into this directory.
-Every fixture contains the literal `YOUR_VIN` in every entity key and friendly
-name.
+## What LightningROD reads
+
+Three entities, each a Ford payload that ha-fordpass passes through:
+
+| Entity | Holds | Units |
+| ------ | ----- | ----- |
+| `sensor.fordpass_YOUR_VIN_metrics` | Ford's metrics dict: status rows, position, regen and scores | Always SI |
+| `sensor.fordpass_YOUR_VIN_events` | Ford's trip record | Always SI |
+| `sensor.fordpass_YOUR_VIN_energytransferlogentry` | Ford's log of the last finished charge | SI, except `plugDetails.totalDistanceAdded` |
+
+The matrix fixtures also carry `soc`, `elveh`, `elvehcharging`, `outsidetemp`
+and `cabintemperature`. They only repeat what `metrics` holds, in units that
+depend on Home Assistant and on the vehicle's display setting, so they are
+**not read**. They stay in the fixtures so the tests can feed them through
+and prove they change nothing.
 
 ## Matrix Key
 
-Filenames follow `{ha_unit_system}_ha_{vehicle_display}_vehicle.json`:
+Filenames follow `{ha_unit_system}_ha_{vehicle_display}_vehicle.json`. Tests
+ingest each one under the unit system its Home Assistant reports.
 
-| Fixture                              | HA `unit_system.length` | Vehicle display / `_elveh` uom | Notes                                |
-| ------------------------------------ | ----------------------- | ------------------------------ | ------------------------------------ |
-| `metric_ha_metric_vehicle.json`      | `km`                    | `km`                           | Consistent metric (baseline)         |
-| `metric_ha_imperial_vehicle.json`    | `km`                    | `mi` (**inconsistent**)        | **Reporter scenario (2026-04-19)** — the 1.6× double-conversion bug lives here |
-| `imperial_ha_metric_vehicle.json`    | `mi`                    | `mi` (HA converted)            | HA has converted main states; vehicle display config metric |
-| `imperial_ha_imperial_vehicle.json`  | `mi`                    | `mi`                           | Consistent imperial                  |
+| Fixture                             | HA `unit_system`                        | `displaySystemOfMeasure` | `totalDistanceAdded` |
+| ----------------------------------- | --------------------------------------- | ------------------------ | -------------------- |
+| `metric_ha_metric_vehicle.json`     | `{"length": "km", "temperature": "°C"}` | `METRIC`                 | `103` (km)           |
+| `metric_ha_imperial_vehicle.json`   | `{"length": "km", "temperature": "°C"}` | `IMPERIAL`               | `103` (km)           |
+| `imperial_ha_metric_vehicle.json`   | `{"length": "mi", "temperature": "°F"}` | `METRIC`                 | `64` (mi)            |
+| `imperial_ha_imperial_vehicle.json` | `{"length": "mi", "temperature": "°F"}` | `IMPERIAL`               | `64` (mi)            |
 
-### Invariants applied across every fixture (D-B1 / D-B4)
+`metric_ha_imperial_vehicle.json` is the setup of the user who reported the
+1.6x double-conversion bugs.
 
-- `sensor.fordpass_YOUR_VIN_metrics` — **always metric**, and **every attribute
-  is value-wrapped**. ha-fordpass hands Ford's raw metrics dict to HA verbatim,
-  so each attribute is `{"updateTime": ..., "value": <scalar>}` (some also carry
-  `oemCorrelationId`) and the entity **state is `len(metrics)`**, an integer.
-  `xevBatteryRange` and `xevBatteryMaximumRange` are km regardless of HA or
-  vehicle config (raw API passthrough — ha-fordpass does not HA-convert
-  metrics-entity attributes), so every metrics attribute holds the **same**
-  value in all four fixtures; a value that differs between them is a bug. Pack current is `xevBatteryIoCurrent`; there is no
-  `xevBatteryAmperage` and no pack-power metric at all — ha-fordpass derives
-  `batterykW` itself from voltage x current.
-- `sensor.fordpass_YOUR_VIN_events` — the state is `len(events)`, an integer.
-- `sensor.fordpass_YOUR_VIN_outsidetemp` — the **state** is the outside
-  temperature, in HA's display unit, with that unit stamped on the event. The
-  `ambientTemp` attribute mirrors a Ford metric that goes stale (observed frozen
-  for weeks on a live vehicle) and is deliberately fixed here at a value the
-  state never takes, so anything reading it fails loudly.
-- `sensor.fordpass_YOUR_VIN_cabintemperature` — state only. The entity carries
-  **no** `cabinTemperature` attribute.
-- `sensor.fordpass_YOUR_VIN_events` — **always metric**. The trip segment sits
-  under `customEvents["xev-key-off-trip-segment-data"].oemData.trip_data.stringArrayValue`
-  as a JSON **string**, and exposes `distance_traveled` (km), `energy_consumed`
-  (Wh), `trip_duration` (s), `ambient_temperature` / `cabin_temperature` /
-  `outside_air_ambient_temperature` (°C). Raw API passthrough — these are Ford
-  API keys, not the `ambient_temp` / `cabin_temp` / `outside_air_temp` DB
-  columns they land in.
-- `sensor.fordpass_YOUR_VIN_energytransferlogentry.plugDetails.totalDistanceAdded`
-  — **HA-system-converted**. ha-fordpass calls `localize_distance` on this
-  field inside `get_energy_transfer_log_attrs`, so the fixture value reflects
-  HA's configured unit system: **metric HA → km (103), imperial HA → mi (64)**.
-  Every other attribute on the energytransferlogentry payload (batteryTemperature,
-  outsidetemp, stateOfCharge, power, energyConsumed, chargerType) is raw
-  passthrough and stays in its native SI unit across HA unit systems.
-- `sensor.fordpass_YOUR_VIN_elveh` **attributes** — **HA-unit-system-converted**.
-  ha-fordpass builds `tripDistanceTraveled`, `tripEfficiency`,
-  `tripRangeRegenerated`, `maximumBatteryRange` via `localize_distance` and the
-  trip temps via `localize_temperature` (per fordpass_handler.py), so fixture
-  values follow the HA unit system: metric HA → km/°C, imperial HA → mi/°F.
-  `tripDuration` is `str(timedelta)` (e.g. `"0:30:00"`); `tripEnergyConsumed`
-  is always kWh. NOTE: the elveh **state** `unit_of_measurement` tracks the
-  vehicle display system, NOT the HA system — `metric_ha_imperial` carries
-  km-valued trip attrs under a `mi` state uom on purpose; resolving trip attrs
-  from the state uom is the historical double-conversion bug.
-- `sensor.fordpass_YOUR_VIN_elveh.state` — main state; HA has already performed
-  unit conversion per `unit_of_measurement`. 260 km ↔ 162 mi is the 2026 F-150
-  Lightning reporter scenario anchor.
+### What every matrix fixture must hold
 
-## Reporter Oracle Values
+- **`metrics`**: every attribute is value-wrapped,
+  `{"updateTime": ..., "value": <scalar>}` (some also carry
+  `oemCorrelationId`), and the state is the number of metrics. ha-fordpass
+  ignores the unit system for this entity, so every attribute is identical in
+  all four fixtures, except `displaySystemOfMeasure`, which is the vehicle's
+  display setting and follows the second half of the filename.
+  `xevBatteryRange` is 260 and `xevBatteryMaximumRange` 418, both km.
+  `xevBatteryCapacity` is 131000 (Wh). Pack current is `xevBatteryIoCurrent`;
+  Ford sends no `xevBatteryAmperage` and no pack-power metric. Regen is
+  `tripXevBatteryRangeRegenerated` and `tripXevBatteryChargeRegenerated`.
+- **`events`**: the trip record sits under
+  `customEvents["xev-key-off-trip-segment-data"]`. It carries its own
+  `updateTime` (when the drive ended, `11:45`) beside `oemData`; the entity's
+  `last_changed` (`12:00`) is only when Home Assistant delivered it. The trip
+  is a JSON **string** in `oemData.trip_data.stringArrayValue` with
+  `distance_traveled` (19 km), `energy_consumed` (7600 Wh), `trip_duration`
+  (1800 s) and `ambient_temperature` / `cabin_temperature` /
+  `outside_air_ambient_temperature` (°C). The record never makes a trip on
+  its own: it adds its detail to the trip already folded from `metrics`.
+- **`energytransferlogentry`**: the state is the energy in kWh as a numeric
+  string (`"36.5"`). `plugDetails.totalDistanceAdded` is the one value
+  ha-fordpass converts to the Home Assistant unit system: 103 on metric HA, 64
+  on imperial HA, both stored as 103 km. Everything else is SI: energy in kWh,
+  power in W, durations in seconds. The log carries **no temperatures**; a
+  session's temperatures come from the `metrics` status rows nearest each end
+  of the charge.
+- **Entities not read**: `elveh` (state and trip attributes localized by
+  ha-fordpass; the state's `unit_of_measurement` follows the vehicle display,
+  not HA), `soc`, `elvehcharging`, `outsidetemp` (its `ambientTemp` attribute
+  is a stale mirror, fixed at a value the state never takes) and
+  `cabintemperature`.
 
-The 2026-04-19 reporter scenario is encoded in
-`metric_ha_imperial_vehicle.json`:
+## Oracle Values
 
-- 19 km trip — `events.xev-key-off-trip-segment-data.distance_traveled = 19`
-- 64 mi / 103 km charge added —
-  `energytransferlogentry.plugDetails.totalDistanceAdded`:
-  - metric-HA fixtures → `103` (km, ha-fordpass left it as km)
-  - imperial-HA fixtures → `64` (mi, ha-fordpass converted via `localize_distance`)
-- 260 mi / ~418 km max range — `metrics.xevBatteryMaximumRange = 418`
+What must be stored after ingesting any of the four matrix fixtures:
 
-Failure to store each of these as its documented metric value is what the
-reporter regression tests lock against.
+| Stored column | Value | From |
+| ------------- | ----- | ---- |
+| `ev_battery_status.hv_battery_range` | 260 km | `metrics.xevBatteryRange` |
+| `ev_battery_status.hv_battery_max_range` | 418 km (260 mi) | `metrics.xevBatteryMaximumRange` |
+| `ev_battery_status.hv_battery_capacity` | 131 kWh | `metrics.xevBatteryCapacity` |
+| `ev_charging_session.distance_added` | 103 km (64 mi) | `energytransferlogentry.plugDetails.totalDistanceAdded` |
+| `ev_trip_metrics.distance` | 19 km, once a drive ending at 11:45 is stored | `events` trip record |
+
+`tests/test_integration/test_unit_ingestion_matrix.py` asserts these;
+`tests/test_integration/test_reporter_regressions.py` holds the reported bugs.
 
 ## How to Add a New Fixture
 
-1. Capture a real HA `get_states` payload from your install. The `metrics`,
-   `events`, `states` and `vehicles` entities ship disabled
-   (`entity_registry_enabled_default=False`); enable the ones you need in the
-   HA entity registry before capturing.
-2. **Scrub PII**: replace the 17-char VIN with `YOUR_VIN` in every entity id
-   and friendly name. Zero GPS (`0.0`/`0.0`). Generic address.
+1. Capture a real HA `get_states` payload from your install. The `metrics` and
+   `events` entities ship disabled; enable them in the HA entity registry
+   before capturing.
+2. **Scrub PII**: replace the 17-character VIN with `YOUR_VIN` in every entity
+   id and friendly name. Zero the GPS (`0.0`/`0.0`). Use the generic address.
 3. Place the new file under `tests/fixtures/ha_payloads/`.
-4. Add a row to the matrix table above with unit-system + vehicle-display config.
-5. Run `grep -rE '[0-9][A-HJ-NPR-Z0-9]{16}' tests/fixtures/` — must
-   return zero matches before committing.
-6. Update any matrix-tests that enumerate fixtures (`test_unit_ingestion_matrix.py`).
+4. Run `grep -rE '[0-9][A-HJ-NPR-Z0-9]{16}' tests/fixtures/ha_payloads/`; it
+   must return nothing.
+5. A new matrix fixture is named `{ha}_ha_{vehicle}_vehicle.json`; add it to
+   the matrix table above and to `MATRIX` in `test_unit_ingestion_matrix.py`.

@@ -22,7 +22,7 @@ from db.models.raw_event import HARawEvent
 from tests.conftest import FixedSessionFactory
 from tests.factories.raw_events import RawEventFactory
 from web.queries.settings import set_app_setting
-from web.services.ingestion.raw_archive import RawEventArchive
+from web.services.ingestion.raw_archive import RawEventArchive, archive_scope
 
 pytestmark = pytest.mark.unit
 
@@ -109,6 +109,19 @@ def dispatch_archive(monkeypatch, db_session):
     raw_archive.reset()
 
 
+@pytest.mark.parametrize(
+    ("entity_id", "scope"),
+    [
+        ("sensor.fordpass_YOUR_VIN_metrics", ("YOUR_VIN", "metrics")),
+        ("device_tracker.fordpass_YOUR_VIN_tracker", ("YOUR_VIN", "tracker")),
+        ("sensor.gas_price_station", None),
+        ("device_tracker.fordpass", None),
+    ],
+)
+def test_archive_scope_splits_device_and_slug_at_the_last_underscore(entity_id, scope):
+    assert archive_scope(entity_id) == scope
+
+
 async def _count(db) -> int:
     return await db.scalar(select(func.count()).select_from(HARawEvent))
 
@@ -176,9 +189,10 @@ async def test_dispatch_records_the_unit_system_it_captured_under(
 ):
     """The row stores Home Assistant's unit system, and nothing else from its config.
 
-    ha-fordpass localizes trip values into that unit system, so the payload
-    alone does not say what its numbers mean. The rest of the HA config is
-    instance metadata — home coordinates among it — and must not be kept.
+    ha-fordpass localizes the charge log's distance added into that unit
+    system, so the payload alone does not say what that number means. The
+    rest of the HA config is instance metadata — home coordinates among it —
+    and must not be kept.
     """
     from web.services.ingestion.ha_websocket import HAWebSocketRuntime
 
@@ -198,7 +212,8 @@ async def test_dispatch_records_the_unit_system_it_captured_under(
             new=AsyncMock(return_value=False),
         ),
         patch(
-            "web.services.sources.ford.ha_fordpass.dispatch.dispatch_slug", new=AsyncMock()
+            "web.services.sources.ford.ha_fordpass.adapter.process_event",
+            new=AsyncMock(return_value=[]),
         ),
     ):
         await rt._dispatch(_entity("soc"), _state("soc"))
@@ -224,7 +239,8 @@ async def test_dispatch_without_an_ha_config_stores_no_unit_system(
             new=AsyncMock(return_value=False),
         ),
         patch(
-            "web.services.sources.ford.ha_fordpass.dispatch.dispatch_slug", new=AsyncMock()
+            "web.services.sources.ford.ha_fordpass.adapter.process_event",
+            new=AsyncMock(return_value=[]),
         ),
     ):
         await rt._dispatch(_entity("soc"), _state("soc"))

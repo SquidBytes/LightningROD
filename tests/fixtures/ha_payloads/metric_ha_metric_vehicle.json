@@ -136,6 +136,7 @@
       "friendly_name": "fordpass YOUR_VIN Events",
       "customEvents": {
         "xev-key-off-trip-segment-data": {
+          "updateTime": "2026-04-19T11:45:00Z",
           "oemData": {
             "trip_data": {
               "stringArrayValue": [
@@ -151,7 +152,7 @@
   },
   "sensor.fordpass_YOUR_VIN_energytransferlogentry": {
     "entity_id": "sensor.fordpass_YOUR_VIN_energytransferlogentry",
-    "state": "complete",
+    "state": "36.5",
     "attributes": {
       "friendly_name": "fordpass YOUR_VIN Energy Transfer Log Entry",
       "energyConsumed": 36.5,
@@ -184,9 +185,7 @@
           "city": "Anytown",
           "state": "XX"
         }
-      },
-      "batteryTemperature": 25.0,
-      "outsidetemp": 15.0
+      }
     },
     "last_changed": "2026-04-19T12:00:00+00:00",
     "last_updated": "2026-04-19T12:00:00+00:00"

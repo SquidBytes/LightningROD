@@ -10,10 +10,7 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
-from web.services.ingestion._helpers import (
-    _get_event_timestamp,
-    _get_state_value,
-)
+from web.services.ingestion.ha_state import event_timestamp
 from web.unit_system import to_metric_price_per_volume
 
 logger = logging.getLogger("lightningrod.sources.ha_gas_price.handlers")
@@ -45,13 +42,12 @@ async def handle_gas_sensor_event(
     either the entity_id does not match a configured sensor, the state is
     non-numeric, or the parsed price is non-positive. Returning False on
     matched-but-unactionable lets the dispatcher skip an empty commit and
-    fall through to slug dispatch, which is a safe no-op for gas-sensor
-    entity_ids (extract_slug returns None for non-fordpass entities).
+    fall through to the fordpass adapter, which ignores any other entity id.
     """
     if entity_id != station_entity and entity_id != average_entity:
         return False
 
-    state_val = _get_state_value(new_state)
+    state_val = (new_state or {}).get("state")
     if state_val is None or state_val in ("unknown", "unavailable", ""):
         logger.debug("Gas sensor %s has non-numeric state '%s', skipping", entity_id, state_val)
         return False
@@ -61,7 +57,7 @@ async def handle_gas_sensor_event(
         logger.debug("Gas sensor %s value not a valid price: '%s', skipping", entity_id, state_val)
         return False
 
-    recorded_at = _get_event_timestamp(new_state) or datetime.now(UTC)
+    recorded_at = event_timestamp(new_state) or datetime.now(UTC)
 
     from web.queries.gas_prices import (
         compute_monthly_averages,

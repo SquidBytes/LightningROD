@@ -26,9 +26,23 @@ from db.models.reference import EVChargingNetwork, EVLocationLookup
 from db.models.vehicle import EVVehicle
 from scripts.seed.base import DataMapSeeder, load_declared_mappings
 from web.money import ZERO, cost_of
+from web.services.units.data_map import DataMapping, SourceKind, SourceRef
 
 _DEMO_VIN = "1FT6W1EV0NWG00000"
 _TABLE = "ev_charging_session"
+
+# Ingestion takes a session's temperatures from the status rows nearest each
+# end of the charge, so no source field maps to these columns directly.
+_METRICS = SourceRef("sensor.fordpass_{vin}_metrics", SourceKind.HA_ENTITY)
+_TEMPERATURES = [
+    DataMapping(_METRICS, metric, "degC", _TABLE, column, "degC")
+    for metric, column in (
+        ("xevBatteryTemperature", "battery_temp_start"),
+        ("xevBatteryTemperature", "battery_temp_end"),
+        ("outsideTemperature", "ambient_temp_start"),
+        ("outsideTemperature", "ambient_temp_end"),
+    )
+]
 
 # ---------------------------------------------------------------------------
 # Charger-type profiles
@@ -156,7 +170,7 @@ async def seed(db: AsyncSession) -> int:
     # --- Set up seeder and RNG ---
     seeder = DataMapSeeder(
         declared=load_declared_mappings(),
-        expected=[],
+        expected=_TEMPERATURES,
         rng=random.Random(42),
     )
     rng = random.Random(42)

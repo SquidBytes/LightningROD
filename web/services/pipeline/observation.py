@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
@@ -25,6 +25,8 @@ class Observation:
     recorded_at: datetime
     values: dict[str, Any]
     source_system: str
+    # source field -> the value as it arrived, for diagnostics only.
+    raw: dict[str, Any] = field(default_factory=dict, compare=False)
 
 
 @dataclass(frozen=True)
@@ -35,6 +37,7 @@ class TripObservation:
     trip_id: uuid.UUID
     values: dict[str, Any]
     source_system: str
+    raw: dict[str, Any] = field(default_factory=dict, compare=False)
 
 
 @dataclass(frozen=True)
@@ -47,6 +50,12 @@ class SessionObservation:
     source_system: str
     # The source's own name for the place; used only when no location resolves.
     location_name: str | None = None
+    # The charging network as the source names it; the approved location's wins.
+    network_name: str | None = None
+    # The source's own record of the charge, not an estimate folded from
+    # samples: worth the user's review when it repeats a session they entered.
+    is_source_record: bool = False
+    raw: dict[str, Any] = field(default_factory=dict, compare=False)
 
 
 @dataclass(frozen=True)

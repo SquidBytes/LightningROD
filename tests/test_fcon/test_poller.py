@@ -16,6 +16,8 @@ from web.services.ingestion.fcon_poller import (
     FconPollingRuntime,
     vehicle_is_awake,
 )
+from web.services.pipeline.context import IngestContext
+from web.services.sources.ford.fcon import adapter
 from web.services.sources.ford.fcon.client import FordClient
 from web.services.sources.ford.fcon.config import FconConfig
 from web.services.sources.ford.fcon.tokens import TokenManager
@@ -82,7 +84,7 @@ async def _noop_persist(config_id, fields):
 def _runtime(clock=None, config=None, sink=None):
     samples: list[tuple[str, object]] = []
 
-    async def record(config_id, endpoint, payload):
+    async def record(ctx, endpoint, payload):
         samples.append((endpoint, payload))
 
     rt = FconPollingRuntime(
@@ -105,6 +107,24 @@ def _tokens(ford: Ford, clock) -> TokenManager:
 def test_runtime_satisfies_protocol():
     rt, _ = _runtime()
     assert isinstance(rt, IngestionRuntime)
+
+
+async def test_the_sink_gets_the_runtimes_context_and_what_it_returns_is_last_seen():
+    clock = Clock()
+    ford = Ford()
+    contexts = []
+
+    async def sink(ctx, endpoint, payload):
+        contexts.append(ctx)
+        return adapter.parse_telemetry(payload, ctx) if endpoint == "telemetry" else []
+
+    rt, _ = _runtime(clock, sink=sink)
+    assert rt.health["last_seen"] == {}
+    await rt.tick(ford.client(), _tokens(ford, clock))
+
+    assert set(contexts) == {IngestContext("fcon", 7)}
+    seen = rt.health["last_seen"][adapter.DATA_MAP[("telemetry", "xevBatteryRange")].key]
+    assert (seen["value"], seen["unit"], seen["converted"]) == (272.5, "km", 272.5)
 
 
 def test_awake_rules():

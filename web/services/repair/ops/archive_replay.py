@@ -18,9 +18,8 @@ class _ArchiveSource:
 
     Replay needs a source object with `_ha_config` on it. Archived rows carry
     their own capture-time config, so this contributes nothing but the shape —
-    and deliberately no unit system, which makes states that need one and
-    recorded none get skipped rather than read under whatever units happen to
-    be configured today.
+    and deliberately no unit system, so a row that recorded none is never
+    read under whatever units happen to be configured today.
     """
 
     _ha_config: dict | None = None
@@ -32,17 +31,16 @@ class ArchiveReplay(RecorderReplay):
     Same replay machinery as the recorder op — deterministic trip ids, the
     preservation revert, per-field fill counts — but the states come from
     `ha_raw_events` instead of Home Assistant, so it works offline and is not
-    bounded by the recorder's retention. Archiving happens above the slug
-    dispatcher, so a replay can never feed itself.
+    bounded by the recorder's retention. Archiving happens in the transport,
+    above the adapter, so a replay can never feed itself.
     """
 
     slug = "archive-replay"
     display_name = "Event archive replay"
     description = (
-        "Replays trip-related events from LightningROD's own event archive "
-        "through the ingestion pipeline, filling missing trip fields and "
-        "recovering trips that were never ingested. No Home Assistant "
-        "connection needed."
+        "Replays LightningROD's own event archive through the ingestion "
+        "pipeline, filling missing trip fields and recovering drives that "
+        "were never stored as trips. No Home Assistant connection needed."
     )
     source_label = "LightningROD event archive"
 
@@ -66,8 +64,7 @@ class ArchiveReplay(RecorderReplay):
         method this class overrides. So reaching for the live runtime would
         contribute nothing but its `_ha_config` — today's global unit system,
         applied to archived rows that recorded none. That is the global
-        resolution the per-row config exists to prevent, so those rows are
-        skipped instead.
+        resolution the per-row config exists to prevent.
         """
         if self._runtime is not None:
             return self._runtime
@@ -78,7 +75,7 @@ class ArchiveReplay(RecorderReplay):
         return True
 
     async def recorder_window(self) -> datetime | None:
-        """Earliest archived trip-events timestamp; cached like the recorder probe."""
+        """Earliest archived state a trip can come from; cached like the recorder probe."""
         now = time.monotonic()
         if (
             self._window_probed_at is not None
@@ -88,7 +85,7 @@ class ArchiveReplay(RecorderReplay):
         async with self._sessions()() as db:
             earliest = await db.scalar(
                 select(func.min(HARawEvent.recorded_at)).where(
-                    HARawEvent.slug == "events"
+                    HARawEvent.slug.in_(self.TRIP_ENTITY_SUFFIXES)
                 )
             )
         self._window = utc(earliest)
