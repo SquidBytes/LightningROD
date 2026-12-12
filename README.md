@@ -40,7 +40,7 @@ The full feature list is on the [documentation site](https://docs.lightningrod.d
 
 Pick whichever fits your setup. You can use more than one.
 
-- **[Home Assistant](https://docs.lightningrod.dev/guide/home-assistant/)** -- Reads live data from [ha-fordpass](https://github.com/marq24/ha-fordpass) and detects charging sessions automatically. Best if you already run Home Assistant.
+- **[Home Assistant](https://docs.lightningrod.dev/guide/home-assistant/)** -- Reads live data from [ha-fordpass](https://github.com/marq24/ha-fordpass) and detects charging sessions automatically. Best if you already run Home Assistant. The FordPass **Metrics** and **Events** entities must be enabled; both are off by default.
 - **[FordConnect](https://docs.lightningrod.dev/guide/fordconnect/)** -- Reads straight from Ford's API, no Home Assistant needed. Requires a Ford developer account, which can take a few days to be approved. Only North America has been tested.
 - **[CSV import](https://docs.lightningrod.dev/guide/csv-import/)** -- Upload charging sessions from a spreadsheet. Work in progress.
 - **[Manual entry](https://docs.lightningrod.dev/guide/sessions/)** -- Add or edit a session by hand from the Charging Sessions page.
