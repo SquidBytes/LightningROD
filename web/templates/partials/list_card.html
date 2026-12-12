@@ -1,0 +1,19 @@
+{# Phone list card: title and subtitle on the left, value and its note on the
+   right, optional footer. `attrs` carries the htmx attributes that open the drawer. #}
+{% macro list_card(attrs, title, subtitle, value, note, footer=none) %}
+<div class="card bg-base-200 cursor-pointer hover:bg-base-300/50" {{ attrs }}>
+    <div class="card-body p-4">
+        <div class="flex justify-between items-start gap-3">
+            <div class="min-w-0">
+                <p class="font-medium">{{ title }}</p>
+                <p class="text-sm text-base-content/60 truncate">{{ subtitle }}</p>
+            </div>
+            <div class="text-right flex-shrink-0">
+                <p class="font-semibold text-primary">{{ value }}</p>
+                <p class="text-sm text-base-content/60">{{ note }}</p>
+            </div>
+        </div>
+        {% if footer %}{{ footer }}{% endif %}
+    </div>
+</div>
+{% endmacro %}
