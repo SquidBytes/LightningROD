@@ -1,3 +1,4 @@
+{% from "partials/list_card.html" import list_card %}
 <!-- Summary Stats -->
 <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
     <div class="card bg-base-200">
@@ -59,8 +60,8 @@
 {% endif %}
 {% if trips %}
 
-    <!-- Desktop table (hidden on mobile) -->
-    <div class="hidden lg:block overflow-x-auto">
+    <!-- Table (cards take over below md) -->
+    <div class="hidden md:block overflow-x-auto">
         <table class="table table-sm w-full">
             <thead>
                 <tr>
@@ -104,47 +105,36 @@
         </table>
     </div>
 
-    <!-- Mobile cards (hidden on desktop) -->
-    <div class="lg:hidden space-y-3">
+    <!-- Phone cards (the table takes over from md) -->
+    <div class="md:hidden space-y-3">
         {% for trip in trips %}
-        <div class="card bg-base-200 cursor-pointer hover:bg-base-300/50"
-             hx-get="/driving/sessions/{{ trip.id }}/drawer"
-             hx-target="#trip-drawer-body"
-             hx-swap="innerHTML">
-            <div class="card-body p-4">
-                <div class="flex justify-between items-start">
-                    <div>
-                        <p class="font-medium">
-                            {% if trip.end_time %}{{ trip.end_time|localtime(user_tz|default('UTC'), "%b %-d, %Y") }}{% else %}Unknown date{% endif %}
-                        </p>
-                        <p class="text-sm text-base-content/60">
-                            {% if trip.distance is not none %}{{ "%.1f"|format(trip.distance|cvt_dist(distance_unit)) }} {{ units.distance_label }}{% endif %}
-                            {% include "driving/sessions/partials/stationary_badge.html" %}
-                            {% if trip.duration is not none %}
-                                &middot; {{ (trip.duration | int) // 3600 }}h {{ ((trip.duration | int) % 3600) // 60 }}m
-                            {% endif %}
-                        </p>
-                    </div>
-                    <div class="text-right">
-                        {% if trip.efficiency is not none %}
-                        <p class="font-semibold text-primary">{{ "%.1f"|format(trip.efficiency|cvt_eff(distance_unit)) }} {{ units.efficiency_label }}</p>
-                        {% endif %}
-                        {% if trip.energy_consumed is not none %}
-                        <p class="text-sm text-base-content/60">{{ "%.1f"|format(trip.energy_consumed) }} kWh</p>
-                        {% endif %}
-                    </div>
+        {% set attrs %}hx-get="/driving/sessions/{{ trip.id }}/drawer" hx-target="#trip-drawer-body" hx-swap="innerHTML"{% endset %}
+        {% set title %}
+            {% if trip.end_time %}{{ trip.end_time|localtime(user_tz|default('UTC'), "%b %-d, %Y") }}
+            <span class="text-sm font-normal text-base-content/60">{{ trip.end_time|localtime(user_tz|default('UTC'), "%H:%M") }}</span>
+            {% else %}Unknown date{% endif %}
+        {% endset %}
+        {% set subtitle %}
+            {% if trip.distance is not none %}{{ "%.1f"|format(trip.distance|cvt_dist(distance_unit)) }} {{ units.distance_label }}{% endif %}
+            {% include "driving/sessions/partials/stationary_badge.html" %}
+            {% if trip.duration is not none %}
+                &middot; {{ (trip.duration | int) // 3600 }}h {{ ((trip.duration | int) % 3600) // 60 }}m
+            {% endif %}
+        {% endset %}
+        {% set value %}{% if trip.efficiency is not none %}{{ "%.1f"|format(trip.efficiency|cvt_eff(distance_unit)) }} {{ units.efficiency_label }}{% endif %}{% endset %}
+        {% set note %}{% if trip.energy_consumed is not none %}{{ "%.1f"|format(trip.energy_consumed) }} kWh{% endif %}{% endset %}
+        {% set footer %}
+            {% if trip.charge_regenerated is not none %}
+            <div class="mt-2" title="{{ tooltips.driving_sessions_charge_regenerated }}">
+                <div class="flex justify-between text-xs text-base-content/60">
+                    <span>Charge regenerated</span>
+                    <span class="font-semibold text-base-content">{{ "%.0f"|format(trip.charge_regenerated) }} %</span>
                 </div>
-                {% if trip.charge_regenerated is not none %}
-                <div class="mt-2" title="{{ tooltips.driving_sessions_charge_regenerated }}">
-                    <div class="flex justify-between text-xs text-base-content/60">
-                        <span>Charge regenerated</span>
-                        <span class="font-semibold text-base-content">{{ "%.0f"|format(trip.charge_regenerated) }} %</span>
-                    </div>
-                    <progress class="progress progress-primary w-full" value="{{ "%.0f"|format(trip.charge_regenerated) }}" max="100"></progress>
-                </div>
-                {% endif %}
+                <progress class="progress progress-primary w-full" value="{{ "%.0f"|format(trip.charge_regenerated) }}" max="100"></progress>
             </div>
-        </div>
+            {% endif %}
+        {% endset %}
+        {{ list_card(attrs, title, subtitle, value, note, footer) }}
         {% endfor %}
     </div>
 

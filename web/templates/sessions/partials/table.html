@@ -1,3 +1,24 @@
+{% from "partials/list_card.html" import list_card %}
+{% macro detail_url(i) -%}
+/charging/sessions/{{ sessions[i].session.id }}/detail?{% if i > 0 %}prev_id={{ sessions[i - 1].session.id }}&{% endif %}{% if i < sessions|length - 1 %}next_id={{ sessions[i + 1].session.id }}{% endif %}
+{%- endmacro %}
+{% macro cost_text(session, cost_info) %}
+    {% if cost_info.display_cost is not none %}
+        ${{ "%.2f"|format(cost_info.display_cost) }}
+        {% if session.source_system == 'manual_entry' %}
+            <span class="text-xs text-primary ml-1" title="Manual entry">&#9998;</span>
+        {% endif %}
+    {% elif cost_info.estimated_cost is not none %}
+        <span class="text-base-content/50">
+            ~${{ "%.2f"|format(cost_info.estimated_cost) }}
+            <span class="badge badge-ghost badge-xs ml-1">Est.</span>
+        </span>
+    {% elif cost_info.is_free %}
+        <span class="text-success text-sm">Free</span>
+    {% else %}
+        <span class="text-base-content/40">---</span>
+    {% endif %}
+{% endmacro %}
 <!-- Summary stats bar -->
 <div class="flex items-center gap-6 mb-4 px-1">
     <span class="text-base-content/70 text-base">
@@ -10,8 +31,38 @@
 </div>
 
 {% if sessions %}
-<!-- Data table -->
-<div class="overflow-x-auto">
+<!-- Phone cards (the table takes over from md) -->
+<div class="md:hidden space-y-3">
+    {% for item in sessions %}
+    {% set session = item.session %}
+    {% set net = network_map.get(session.network_id) if session.network_id and network_map else None %}
+    {% set attrs %}hx-get="{{ detail_url(loop.index0) }}" hx-target="#drawer-body" hx-swap="innerHTML" onclick="openDrawer()"{% endset %}
+    {% set title %}
+        {% if session.session_start_utc %}{{ session.session_start_utc|localtime(user_tz, "%b %-d, %Y") }}
+        <span class="text-sm font-normal text-base-content/60">{{ session.session_start_utc|localtime(user_tz, "%H:%M") }}</span>
+        {% else %}Unknown date{% endif %}
+        {% if session.needs_review %}<span class="badge badge-warning badge-sm ml-1">Review</span>{% endif %}
+    {% endset %}
+    {% set subtitle %}
+        <span class="w-2.5 h-2.5 rounded-full inline-block mr-1" style="background-color: {{ net.color if net and net.color else '#6B7280' }}"></span>
+        {% if session.location_name %}{{ session.location_name }}{% elif session.location_type %}<span class="capitalize">{{ session.location_type }}</span>{% else %}Unknown location{% endif %}
+    {% endset %}
+    {% set value %}{{ cost_text(session, item.cost_info) }}{% endset %}
+    {% set note %}{% if session.energy_kwh is not none %}{{ "%.1f"|format(session.energy_kwh) }} kWh{% endif %}{% endset %}
+    {% set footer %}
+        {% if session.start_soc is not none or session.end_soc is not none %}
+        <div class="mt-2 flex justify-between text-xs text-base-content/60">
+            <span>Charge</span>
+            <span class="font-semibold text-base-content">{% if session.start_soc is not none %}{{ "%.0f"|format(session.start_soc) }}%{% else %}—{% endif %} &rarr; {% if session.end_soc is not none %}{{ "%.0f"|format(session.end_soc) }}%{% else %}—{% endif %}</span>
+        </div>
+        {% endif %}
+    {% endset %}
+    {{ list_card(attrs, title, subtitle, value, note, footer) }}
+    {% endfor %}
+</div>
+
+<!-- Data table (cards take over below md) -->
+<div class="hidden md:block overflow-x-auto">
     <table class="table table-zebra table-pin-rows">
         <thead>
             <tr>
@@ -64,7 +115,7 @@
             {% set cost_info = item.cost_info %}
             <tr
                 class="hover cursor-pointer"
-                hx-get="/charging/sessions/{{ session.id }}/detail?{% if not loop.first %}prev_id={{ sessions[loop.index0 - 1].session.id }}&{% endif %}{% if not loop.last %}next_id={{ sessions[loop.index0 + 1].session.id }}{% endif %}"
+                hx-get="{{ detail_url(loop.index0) }}"
                 hx-target="#drawer-body"
                 hx-swap="innerHTML"
                 onclick="openDrawer(); markRowSelected({{ session.id }});"
@@ -157,21 +208,7 @@
 
                 <!-- Cost -->
                 <td class="px-4 py-3 text-right text-base w-[100px]">
-                    {% if cost_info.display_cost is not none %}
-                        ${{ "%.2f"|format(cost_info.display_cost) }}
-                        {% if session.source_system == 'manual_entry' %}
-                            <span class="text-xs text-primary ml-1" title="Manual entry">&#9998;</span>
-                        {% endif %}
-                    {% elif cost_info.estimated_cost is not none %}
-                        <span class="text-base-content/50">
-                            ~${{ "%.2f"|format(cost_info.estimated_cost) }}
-                            <span class="badge badge-ghost badge-xs ml-1">Est.</span>
-                        </span>
-                    {% elif cost_info.is_free %}
-                        <span class="text-success text-sm">Free</span>
-                    {% else %}
-                        <span class="text-base-content/40">---</span>
-                    {% endif %}
+                    {{ cost_text(session, cost_info) }}
                 </td>
             </tr>
             {% if session.needs_review %}
