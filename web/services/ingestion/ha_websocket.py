@@ -383,12 +383,13 @@ class HAWebSocketRuntime:
                 raised = True
                 observations = []
                 await db.rollback()
+                # No traceback: a database error prints its parameters, and
+                # the device id is one of them.
                 logger.error(
                     "Commit error for %s event (branch=%s): %s",
                     entity_id.partition(".")[0],
                     branch,
                     type(e).__name__,
-                    exc_info=True,
                 )
 
         if observations:

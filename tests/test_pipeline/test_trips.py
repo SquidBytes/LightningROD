@@ -239,3 +239,13 @@ async def test_a_drive_whose_energy_estimate_did_not_move_still_gets_its_record(
 
     (trip,) = await _trips(db_session)
     assert (trip.energy_consumed, trip.cabin_temp) == (5.1, 21.0)
+
+
+async def test_a_record_that_leaves_out_a_warm_up_still_joins_its_drive(db_session):
+    """Remote start: switched on 8 minutes before driving away; Ford counts from the drive."""
+    await upsert_trip(db_session, _derived(start_time=_at(0), duration=1800.0))
+
+    await apply_trip_record(db_session, _record(start_time=_at(8), duration=1330.0))
+
+    (trip,) = await _trips(db_session)
+    assert (trip.duration, trip.cabin_temp) == (1330.0, 21.0)

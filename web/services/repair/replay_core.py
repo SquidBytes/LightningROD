@@ -187,6 +187,7 @@ async def replay_events(
 
 async def _archive_into(db: AsyncSession, event: ArchivedEvent) -> None:
     """Copy one archived event into `db`, where trips are folded from the archive."""
+    # Lazy, like every import of the HA stack in this module.
     from web.services.ingestion.raw_archive import archive_scope, state_text
 
     device_id, slug = archive_scope(event.entity_id) or (None, None)
@@ -223,6 +224,7 @@ async def replay_archive(
     `db` before it is ingested, because a trip is folded from the archived
     samples of its drive.
     """
+    # Lazy, like every import of the HA stack in this module.
     from web.services.sources.ford.ha_fordpass.adapter import ingest_event
 
     async def copy_then_ingest(event: ArchivedEvent, ctx: IngestContext, session: AsyncSession):

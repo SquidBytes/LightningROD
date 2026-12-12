@@ -24,7 +24,7 @@ class HARawEvent(Base):
     slug: Mapped[str | None] = mapped_column(String)
     state: Mapped[str | None] = mapped_column(String)
 
-    # The whole new_state dict, replayable straight back into dispatch_slug.
+    # The whole new_state dict, replayable straight back into ingestion.
     payload: Mapped[dict[str, Any]] = mapped_column(JSONStorage, nullable=False)
 
     # Home Assistant's unit_system at capture time. ha-fordpass localizes

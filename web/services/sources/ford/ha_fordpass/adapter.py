@@ -12,6 +12,7 @@ import logging
 import traceback
 from datetime import datetime
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models.raw_event import HARawEvent
@@ -35,6 +36,7 @@ from web.services.sources.ford.ha_fordpass.parser import (
     PARSERS,
     TRIPS,
     Parsed,
+    parse_events_entity,
 )
 from web.services.sources.ford.history import since_boundary
 from web.services.sources.ford.metrics import parse_time
@@ -71,6 +73,19 @@ def _metrics_history(db: AsyncSession, device_id: str) -> History:
     return history
 
 
+async def _archived_trip_record(
+    db: AsyncSession, device_id: str, ctx: IngestContext
+) -> list[Parsed]:
+    """Ford's newest archived trip record: it may have arrived before the drive was folded."""
+    state = await db.scalar(
+        select(HARawEvent.payload)
+        .where(HARawEvent.device_id == device_id, HARawEvent.slug == "events")
+        .order_by(HARawEvent.recorded_at.desc())
+        .limit(1)
+    )
+    return parse_events_entity(state, device_id, ctx) if isinstance(state, dict) else []
+
+
 async def _write(
     db: AsyncSession, entity: FordpassEntity, new_state: dict, parsed: list[Parsed],
     ctx: IngestContext, trips_only: bool,
@@ -88,10 +103,12 @@ async def _write(
     if entity.slug == "metrics":
         # Before the regen below, which only lands on a trip already stored.
         payload = _ford_payload(new_state)
-        await record_trip_if_ended(
+        trip = await record_trip_if_ended(
             db, device_id, payload, ctx.source_system, _metrics_history(db, device_id),
             parse_time(payload["updateTime"]),
         )
+        if trip is not None:
+            parsed = [*parsed, *await _archived_trip_record(db, device_id, ctx)]
     for obs in parsed:
         if isinstance(obs, TripObservation):
             await apply_trip_record(db, obs)

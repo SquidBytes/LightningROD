@@ -16,11 +16,6 @@ class FordpassEntity:
     device_id: str
     slug: str
 
-    @property
-    def short_device(self) -> str:
-        """Last four characters, for logs."""
-        return self.device_id[-4:]
-
 
 def parse_entity_id(
     entity_id: str | None, prefixes: tuple[str, ...] = (SENSOR_PREFIX,)

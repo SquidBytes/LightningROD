@@ -127,11 +127,17 @@ def apply_session_merge(
     return changes
 
 
-def refresh_own_row(row: EVChargingSession, derived: dict) -> None:
-    """The same source reporting its own charge again: measured columns refresh, curated ones only fill."""
+def refresh_own_row(row: EVChargingSession, derived: dict, *, fill_only: bool = False) -> None:
+    """The same source reporting its own charge again.
+
+    An estimate is folded afresh, so its measured columns refresh and curated
+    ones only fill. A source's own record never changes once written, so
+    with `fill_only` it only fills gaps and the user's edits stand.
+    """
     for field, value in derived.items():
         rule = SESSION_PRECEDENCE.get(field)
-        if rule is not None and rule.winner == KEEP and getattr(row, field) is not None:
+        keep = fill_only or (rule is not None and rule.winner == KEEP)
+        if keep and getattr(row, field) is not None:
             continue
         setattr(row, field, value)
 
@@ -219,12 +225,16 @@ async def _same_charge(
     if own is not None:
         return own, None, None
     matches = await find_matching_sessions(db, obs.device_id, start, obs.values.get("energy_kwh"))
-    for wanted in ((source,), INGESTED):
-        match_id = next((mid for mid, other in matches if other in wanted), None)
-        if match_id is not None:
-            row = await db.get(EVChargingSession, match_id)
-            return (row, None, None) if wanted == (source,) else (None, row, None)
-    return None, None, matches[0][0] if matches else None
+    def first(wanted) -> int | None:
+        return next((mid for mid, other in matches if wanted(other)), None)
+
+    # Only a source's own record may be the same charge a few minutes off;
+    # two estimates that close are two short charges.
+    if obs.is_source_record and (own_id := first(lambda other: other == source)) is not None:
+        return await db.get(EVChargingSession, own_id), None, None
+    if (other_id := first(lambda other: other in INGESTED and other != source)) is not None:
+        return None, await db.get(EVChargingSession, other_id), None
+    return None, None, first(lambda other: other not in INGESTED)
 
 
 async def upsert_session(db: AsyncSession, obs: SessionObservation) -> EVChargingSession | None:
@@ -250,7 +260,7 @@ async def upsert_session(db: AsyncSession, obs: SessionObservation) -> EVChargin
         values.update(await _location_fields(db, obs, lat, lon))
 
     if own is not None:
-        refresh_own_row(own, values)
+        refresh_own_row(own, values, fill_only=obs.is_source_record)
         return own
     if other is not None:
         apply_session_merge(other, {**values, "source_system": source}, source)

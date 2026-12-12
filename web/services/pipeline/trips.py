@@ -296,12 +296,17 @@ async def apply_trip_record(db: AsyncSession, obs: TripObservation) -> EVTripMet
     no stored drive is dropped: it adds detail and never makes a trip.
     """
     source, values = obs.source_system, obs.values
-    # A stored drive's energy may be a pack-estimate delta, too coarse to
-    # tell drives apart; time and distance decide.
-    candidate = {k: v for k, v in values.items() if k != "energy_consumed"}
+    # One vehicle cannot end two drives within the window, so the end and the
+    # distance decide. A stored drive's energy may be a coarse pack-estimate
+    # delta, and its start the switch-on of a warm-up the record leaves out.
+    candidate = {
+        "device_id": obs.device_id,
+        "end_time": values.get("end_time"),
+        "distance": values.get("distance"),
+    }
     existing = await db.scalar(
         select(EVTripMetrics).where(EVTripMetrics.trip_id == obs.trip_id)
-    ) or await find_same_drive(db, {"device_id": obs.device_id, **candidate})
+    ) or await find_same_drive(db, candidate)
     if existing is None or not is_mergeable(existing):
         return None
     apply_merge(existing, {**values, "trip_id": obs.trip_id, "source_system": source}, source)

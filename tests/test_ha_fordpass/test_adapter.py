@@ -141,6 +141,23 @@ async def test_fords_trip_record_adds_its_detail_to_the_trip(db_session):
     assert utc(trip.end_time) == _at(41)
 
 
+async def test_a_trip_record_that_arrives_before_the_switch_off_still_joins_the_trip(db_session):
+    """Home Assistant sends one event per entity in no fixed order."""
+    for minutes, ignition, odometer, energy in ((-5, "OFF", 1000.0, 80.0), (0, "ON", 1000.0, 80.0)):
+        await deliver(db_session, "metrics", metrics_state(
+            _at(minutes), ignition, odometer, xevBatteryEnergyRemaining=energy,
+        ))
+    await deliver(db_session, "events", events_state(_at(41.2), sent=_at(41.3)))
+    assert await _all(db_session, EVTripMetrics) == []
+
+    await deliver(db_session, "metrics", metrics_state(
+        _at(41), "OFF", 1013.0, xevBatteryEnergyRemaining=77.5,
+    ))
+
+    (trip,) = await _all(db_session, EVTripMetrics)
+    assert (trip.distance, trip.energy_consumed, trip.cabin_temp) == (13.4, 2.4, 21)
+
+
 async def test_fords_trip_record_alone_makes_no_trip(db_session):
     """One frozen record arrived 187 times in 12 days; it describes a drive long gone."""
     await deliver(db_session, "events", events_state(_at(-9000), sent=_at(50)))
@@ -249,7 +266,7 @@ async def test_two_connections_to_one_vehicle_each_read_in_their_own_units(db_se
         )
 
     (session,) = await _all(db_session, EVChargingSession)
-    assert session.distance_added == 103
+    assert session.distance_added == pytest.approx(103, abs=0.01)
     assert len(await _all(db_session, EVVehicleStatus)) == 1
 
 

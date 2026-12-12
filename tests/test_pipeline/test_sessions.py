@@ -132,10 +132,10 @@ async def test_a_flagged_duplicate_delivered_again_stays_one_flagged_row(db_sess
     )
 
     await upsert_session(db_session, _ha())
-    ours = await upsert_session(db_session, _ha(end_soc=51.0))
+    ours = await upsert_session(db_session, _ha())
 
     assert len(await _sessions(db_session)) == 2
-    assert (ours.end_soc, ours.duplicate_of_id, ours.needs_review) == (51.0, theirs.id, True)
+    assert (ours.duplicate_of_id, ours.needs_review) == (theirs.id, True)
 
 
 async def test_the_same_source_reporting_a_charge_a_few_minutes_off_is_one_session(db_session):
@@ -144,7 +144,27 @@ async def test_the_same_source_reporting_a_charge_a_few_minutes_off_is_one_sessi
     await upsert_session(db_session, _ha(session_start_utc=START + timedelta(minutes=10), energy_kwh=10.3))
 
     (session,) = await _sessions(db_session)
-    assert (utc(session.session_start_utc), session.energy_kwh) == (START + timedelta(minutes=10), 10.3)
+    assert (utc(session.session_start_utc), session.energy_kwh) == (START, 10.0)
+
+
+async def test_a_sources_own_record_delivered_again_leaves_the_users_edits_alone(db_session):
+    """A finished charge log never changes, and a reconnect re-sends it."""
+    session = await upsert_session(db_session, _ha())
+    session.energy_kwh, session.start_soc, session.end_soc = 32.0, 35.0, None
+
+    await upsert_session(db_session, _ha())
+
+    (session,) = await _sessions(db_session)
+    assert (session.energy_kwh, session.start_soc, session.end_soc) == (32.0, 35.0, 50.0)
+
+
+async def test_two_short_estimated_charges_minutes_apart_stay_two_sessions(db_session):
+    await upsert_session(db_session, _fcon(energy_kwh=5.0))
+    await upsert_session(
+        db_session, _fcon(session_start_utc=START + timedelta(minutes=20), energy_kwh=5.2)
+    )
+
+    assert sorted(s.energy_kwh for s in await _sessions(db_session)) == [5.0, 5.2]
 
 
 async def test_temperatures_come_from_the_status_rows_nearest_the_charge(db_session):
