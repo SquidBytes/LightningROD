@@ -22,7 +22,7 @@ TOOLTIPS: dict[str, str] = {
         "Cumulative kWh delivered to all vehicles across every recorded session."
     ),
     "home_total_cost": (
-        "Sum of every session's charging cost, actual where recorded and estimated otherwise."
+        "Session costs plus subscription fees, the same Total Paid shown on the Costs page."
     ),
     # --- performance (/charging/performance) ---
     "performance_avg_efficiency": (

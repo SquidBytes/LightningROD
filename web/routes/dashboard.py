@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 
 from db.models.charging_session import EVChargingSession
 from web.dependencies import DbSession
+from web.queries.cost_explorer import query_cost_explorer
 from web.queries.costs import (
     query_cost_summary,
 )
@@ -35,6 +36,9 @@ async def dashboard(request: Request, db: DbSession):
 
     # Summary cards (global -- all vehicles)
     summary = await query_dashboard_summary(db, device_id=None)
+
+    # Same all-time figures as the Costs page, across all vehicles
+    cost = await query_cost_explorer(db)
 
     # Cost data for energy-by-network donut (global)
     cost_summary = await query_cost_summary(db, device_id=None)
@@ -95,6 +99,7 @@ async def dashboard(request: Request, db: DbSession):
             "page_title": "Home",
             "active_page": "dashboard",
             "summary": summary,
+            "cost": cost,
             "monthly_energy_chart": monthly_energy_chart,
             "energy_by_network_chart": energy_by_network_chart,
             "efficiency": efficiency,

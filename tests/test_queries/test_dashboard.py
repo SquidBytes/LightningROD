@@ -59,9 +59,6 @@ async def test_dashboard_stats(db_session):
 
     assert result["total_sessions"] == 2
     assert result["total_kwh"] == pytest.approx(80.0, abs=0.01)
-    # Cost: 50*0.40 + 30*0.40 = 20.00 + 12.00 = 32.00
-    assert result["total_cost"] == Decimal("32.00")
-    assert result["avg_cost_per_session"] == pytest.approx(16.00, abs=0.01)
     assert result["avg_kwh_per_session"] == pytest.approx(40.00, abs=0.01)
 
 
@@ -99,6 +96,4 @@ async def test_dashboard_empty(db_session):
 
     assert result["total_sessions"] == 0
     assert result["total_kwh"] == 0.0
-    assert result["total_cost"] == 0.0
-    assert result["avg_cost_per_session"] is None
     assert result["avg_kwh_per_session"] is None

@@ -12,27 +12,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import load_only
 
 from db.models.charging_session import EVChargingSession
-from web.money import ZERO, per_unit
 from web.queries.charts import HOVER_LABEL as _HOVER_LABEL
 from web.queries.charts import PLOTLY_CONFIG as _PLOTLY_CONFIG
 from web.queries.charts import wrap_chart as _wrap_chart
-from web.queries.costs import (
-    compute_session_cost,
-    get_networks_by_name,
-)
 
 
 async def query_dashboard_summary(db: AsyncSession, device_id: str | None = None) -> dict:
     """Aggregate lifetime charging data for dashboard summary cards.
 
     Returns dict with:
-    - total_sessions: int   (all sessions in DB, regardless of cost resolution)
+    - total_sessions: int   (all sessions in DB)
     - total_kwh: float      (sum of energy_kwh across all sessions)
-    - total_cost: Decimal   (sum of display_cost for sessions with a resolved cost)
-    - avg_cost_per_session: float | None
     - avg_kwh_per_session: float | None
+
+    Cost figures come from `query_cost_explorer`, the same source as the Costs page.
     """
-    # Use SQL aggregation for total_sessions and total_kwh (avoids loading all ORM objects)
     agg_stmt = select(
         func.count().label("total_sessions"),
         func.coalesce(func.sum(EVChargingSession.energy_kwh), 0).label("total_kwh"),
@@ -44,41 +38,6 @@ async def query_dashboard_summary(db: AsyncSession, device_id: str | None = None
     total_sessions = agg_row.total_sessions
     total_kwh = agg_row.total_kwh
 
-    # For cost calculation, load only the columns compute_session_cost needs
-    networks_by_name = await get_networks_by_name(db)
-
-    cost_stmt = select(EVChargingSession).options(
-        load_only(
-            EVChargingSession.id,
-            EVChargingSession.energy_kwh,
-            EVChargingSession.cost,
-            EVChargingSession.cost_source,
-            EVChargingSession.is_free,
-            EVChargingSession.location_name,
-            EVChargingSession.network_id,
-            EVChargingSession.location_id,
-            EVChargingSession.device_id,
-            EVChargingSession.session_start_utc,
-            EVChargingSession.estimated_cost,
-        )
-    )
-    if device_id:
-        cost_stmt = cost_stmt.where(EVChargingSession.device_id == device_id)
-    result = await db.execute(cost_stmt)
-    sessions = result.scalars().all()
-
-    # Cost totals only for sessions with a resolved cost
-    total_cost = ZERO
-    cost_session_count = 0
-    for s in sessions:
-        cost_info = compute_session_cost(s, networks_by_name)
-        if cost_info["display_cost"] is not None:
-            total_cost += cost_info["display_cost"]
-            cost_session_count += 1
-
-    avg_cost_per_session = (
-        per_unit(total_cost, cost_session_count) if cost_session_count > 0 else None
-    )
     avg_kwh_per_session = (
         total_kwh / total_sessions if total_sessions > 0 else None
     )
@@ -86,8 +45,6 @@ async def query_dashboard_summary(db: AsyncSession, device_id: str | None = None
     return {
         "total_sessions": total_sessions,
         "total_kwh": total_kwh,
-        "total_cost": total_cost,
-        "avg_cost_per_session": avg_cost_per_session,
         "avg_kwh_per_session": avg_kwh_per_session,
     }
 
