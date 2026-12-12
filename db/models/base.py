@@ -4,12 +4,22 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any
 
-from sqlalchemy import BigInteger, DateTime, Double, Numeric, SmallInteger, String, func
+from sqlalchemy import (
+    BigInteger,
+    DateTime,
+    Double,
+    Numeric,
+    SmallInteger,
+    String,
+    func,
+    text,
+)
 from sqlalchemy.engine import Dialect
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.types import TypeDecorator
 
 from db.money import to_cents, to_rate
+from db.types import JSONStorage
 
 # All timestamps carry timezone info.
 TIMESTAMPTZ = DateTime(timezone=True)
@@ -78,3 +88,11 @@ class IngestVersionMixin:
     """NULL = older rows with uncertain unit provenance; 2 = declared-unit ingest."""
 
     ingest_schema_version: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+
+
+class EditedFieldsMixin:
+    """Names of the fields the user set, by an edit or an import; recalculation skips them."""
+
+    edited_fields: Mapped[list[str]] = mapped_column(
+        JSONStorage, nullable=False, default=list, server_default=text("'[]'")
+    )
