@@ -2,7 +2,8 @@
 
 A second source merges into the first source's row through `PRECEDENCE` (see
 `source_merge`); the same source reporting again only fills gaps and refreshes
-regen and scores. Manual and imported trips are never changed.
+regen and scores. Manual and imported trips are never changed, nor is a field
+the user set on any trip.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models.trip_metrics import EVTripMetrics
+from web.services.pipeline.edited import unedited
 from web.services.pipeline.observation import (
     INGEST_SCHEMA_VERSION,
     Observation,
@@ -224,7 +226,9 @@ def row_values(row: EVTripMetrics) -> dict[str, Any]:
 
 
 def apply_merge(row: EVTripMetrics, incoming: dict, incoming_source: str) -> dict[str, Any]:
-    changes = merge_changes(row_values(row), incoming, incoming_source)
+    changes = merge_changes(row_values(row), unedited(row, incoming), incoming_source)
+    # Again after merging: start time and efficiency are recomputed, not taken from `incoming`.
+    changes = unedited(row, changes)
     for field, value in changes.items():
         setattr(row, field, value)
     return changes
@@ -253,7 +257,7 @@ async def find_same_drive(db: AsyncSession, candidate: dict) -> EVTripMetrics | 
 
 def _enrich(row: EVTripMetrics, values: dict[str, Any]) -> None:
     """Fill gaps and refresh regen and scores; never moves distance, energy or times."""
-    for column, value in values.items():
+    for column, value in unedited(row, values).items():
         if value is not None and (column in SCORE_FIELDS or getattr(row, column) is None):
             setattr(row, column, value)
 
@@ -319,7 +323,7 @@ async def upsert_trip(db: AsyncSession, obs: TripObservation) -> EVTripMetrics |
     existing = await db.scalar(select(EVTripMetrics).where(EVTripMetrics.trip_id == obs.trip_id))
     if existing is not None and existing.source_system == source:
         # The same record again (a replay or re-parse) refreshes it.
-        for column, value in values.items():
+        for column, value in unedited(existing, values).items():
             setattr(existing, column, value)
         return existing
     existing = existing or await find_same_drive(db, {"device_id": obs.device_id, **values})

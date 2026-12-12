@@ -14,13 +14,19 @@ from sqlalchemy import (
 from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column
 
-from db.models.base import TIMESTAMPTZ, Base, IngestMetaMixin, IngestVersionMixin
+from db.models.base import (
+    TIMESTAMPTZ,
+    Base,
+    EditedFieldsMixin,
+    IngestMetaMixin,
+    IngestVersionMixin,
+)
 
 # Distances under this read as 0.0 in either unit: the vehicle was on but not driven.
 STATIONARY_MAX_KM = 0.05
 
 
-class EVTripMetrics(IngestMetaMixin, IngestVersionMixin, Base):
+class EVTripMetrics(IngestMetaMixin, IngestVersionMixin, EditedFieldsMixin, Base):
     """EV trip efficiency, energy, location, and driving-score data."""
 
     __tablename__ = "ev_trip_metrics"

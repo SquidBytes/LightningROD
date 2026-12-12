@@ -45,7 +45,7 @@ _SCOPE = (
 )
 _PARSED_ENDPOINTS = ("garage", "telemetry")
 # Columns that change on every write without carrying data.
-_IGNORED = {"ingested_at", "recorded_at", "updated_at"}
+_IGNORED = {"ingested_at", "recorded_at", "updated_at", "edited_fields"}
 # The natural time that names an inserted row across runs.
 _INSERT_TIME = {
     "ev_charging_session": "session_start_utc",

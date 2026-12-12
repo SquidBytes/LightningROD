@@ -4,7 +4,7 @@ HA's energy-transfer log entry is Ford's own record of the whole charge, so
 it wins everything it measures. FordConnect adds what only per-minute
 telemetry sees. Columns a user curates, or that come from an approved
 location, are fill-only: a merge never overwrites them. Manual and imported
-sessions are never changed.
+sessions are never changed, nor is a field the user set on any session.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from web.queries.locations import get_location_defaults, resolve_location
 from web.queries.sessions import find_matching_sessions
 from web.queries.settings import resolve_network
 from web.queries.trips import nearest_gps
+from web.services.pipeline.edited import unedited
 from web.services.pipeline.observation import INGEST_SCHEMA_VERSION, SessionObservation
 from web.services.pipeline.status import nearest_reading
 from web.services.source_merge import (
@@ -121,7 +122,9 @@ def apply_session_merge(
     row: EVChargingSession, incoming: dict, incoming_source: str
 ) -> dict[str, Any]:
     """Merge `incoming` into `row` in place; returns what changed."""
-    changes = merge_values(SESSION_PRECEDENCE, session_values(row), incoming, incoming_source)
+    changes = merge_values(
+        SESSION_PRECEDENCE, session_values(row), unedited(row, incoming), incoming_source
+    )
     for field, value in changes.items():
         setattr(row, field, value)
     return changes
@@ -134,7 +137,7 @@ def refresh_own_row(row: EVChargingSession, derived: dict, *, fill_only: bool = 
     ones only fill. A source's own record never changes once written, so
     with `fill_only` it only fills gaps and the user's edits stand.
     """
-    for field, value in derived.items():
+    for field, value in unedited(row, derived).items():
         rule = SESSION_PRECEDENCE.get(field)
         keep = fill_only or (rule is not None and rule.winner == KEEP)
         if keep and getattr(row, field) is not None:

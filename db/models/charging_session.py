@@ -20,12 +20,13 @@ from db.models.base import (
     TIMESTAMPTZ,
     Base,
     CentsAmount,
+    EditedFieldsMixin,
     IngestMetaMixin,
     IngestVersionMixin,
 )
 
 
-class EVChargingSession(IngestMetaMixin, IngestVersionMixin, Base):
+class EVChargingSession(IngestMetaMixin, IngestVersionMixin, EditedFieldsMixin, Base):
     """One EV charging session with cost, location, EVSE, and telemetry fields."""
 
     __tablename__ = "ev_charging_session"

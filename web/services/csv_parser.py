@@ -918,6 +918,17 @@ _VALID_SESSION_COLUMNS = (
     {opt["field"] for opt in DB_FIELD_OPTIONS} | {"device_id", "source_system"}
 ) - {"stall_id"}
 
+# Columns that identify or label the row; the rest an import writes are the user's values.
+_BOOKKEEPING_COLUMNS = {
+    "session_id", "device_id", "source_system", "is_complete", "recorded_at",
+    "cost_source", "evse_source", "cost_without_overrides",
+}
+
+
+def _imported_fields(row: dict) -> list[str]:
+    """The value columns an import row fills."""
+    return [k for k, v in row.items() if v is not None and k not in _BOOKKEEPING_COLUMNS]
+
 
 async def import_rows(
     rows: list[dict],
@@ -946,6 +957,7 @@ async def import_rows(
     """
     from db.models.charging_session import EVChargingSession
     from web.queries.settings import get_unit_context
+    from web.services.pipeline.edited import mark_edited
     from web.unit_system import to_metric_distance
 
     # Determine the user's distance unit once for batch conversion.
@@ -1012,6 +1024,8 @@ async def import_rows(
             clean_row["distance_added"] = to_metric_distance(
                 clean_row["distance_added"], distance_unit
             )
+        # Taken here: the location and network resolved below are the app's, not the file's.
+        from_file = _imported_fields(clean_row)
 
         if action == "insert":
             try:
@@ -1047,6 +1061,7 @@ async def import_rows(
                     )
 
                     session_obj = EVChargingSession(**clean_row)
+                    mark_edited(session_obj, from_file)
                     db_session.add(session_obj)
                 added += 1
             except (IntegrityError, Exception):
@@ -1066,6 +1081,7 @@ async def import_rows(
                     for field, value in clean_row.items():
                         if hasattr(existing, field):
                             setattr(existing, field, value)
+                    mark_edited(existing, from_file)
                 updated += 1
             except (IntegrityError, Exception):
                 failed += 1
