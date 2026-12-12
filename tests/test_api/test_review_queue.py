@@ -1839,3 +1839,106 @@ async def test_review_merge_network_pending_excludes_verified(client, db_session
         )
     ).scalar_one_or_none()
     assert src_row is None
+
+
+# ---------------------------------------------------------------------------
+# Sessions follow their location's name and network
+# ---------------------------------------------------------------------------
+
+
+async def _reload(db_session, session_id):
+    return (
+        await db_session.execute(
+            select(EVChargingSession)
+            .where(EVChargingSession.id == session_id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+
+
+async def test_merge_location_relabels_moved_sessions(client, db_session):
+    """Sessions moved by a merge take the target location's name and network."""
+    vehicle = await VehicleFactory.create(db_session)
+    net = await NetworkFactory.create(db_session, network_name="WorkNet")
+    target = await LocationLookupFactory.create(
+        db_session, location_name="Work", network_id=net.id, is_verified=True
+    )
+    source = await LocationLookupFactory.create(
+        db_session, location_name="Unknown Location", network_id=None, is_verified=False
+    )
+    session = await ChargingSessionFactory.create(
+        db_session,
+        device_id=vehicle.device_id,
+        location_id=source.id,
+        location_name="Unknown Location",
+        network_id=None,
+    )
+    await db_session.commit()
+
+    response = await client.post(
+        f"/review/location/{source.id}/merge", data={"target_id": str(target.id)}
+    )
+
+    assert response.status_code == 200
+    moved = await _reload(db_session, session.id)
+    assert moved.location_id == target.id
+    assert moved.location_name == "Work"
+    assert moved.network_id == net.id
+
+
+async def test_merge_location_keeps_a_network_the_user_chose(client, db_session):
+    """A session on a network other than the source location's keeps it."""
+    vehicle = await VehicleFactory.create(db_session)
+    net = await NetworkFactory.create(db_session, network_name="TargetNet")
+    chosen = await NetworkFactory.create(db_session, network_name="ChosenNet")
+    target = await LocationLookupFactory.create(
+        db_session, location_name="Work", network_id=net.id
+    )
+    source = await LocationLookupFactory.create(
+        db_session, location_name="Stray", network_id=None
+    )
+    session = await ChargingSessionFactory.create(
+        db_session,
+        device_id=vehicle.device_id,
+        location_id=source.id,
+        location_name="Stray",
+        network_id=chosen.id,
+    )
+    await db_session.commit()
+
+    await client.post(
+        f"/review/location/{source.id}/merge", data={"target_id": str(target.id)}
+    )
+
+    moved = await _reload(db_session, session.id)
+    assert moved.location_name == "Work"
+    assert moved.network_id == chosen.id
+
+
+async def test_edit_location_renames_linked_sessions(client, db_session):
+    """Renaming a location renames it on the sessions linked to it."""
+    vehicle = await VehicleFactory.create(db_session)
+    loc = await LocationLookupFactory.create(
+        db_session, location_name="Old Name", network_id=None
+    )
+    linked = await ChargingSessionFactory.create(
+        db_session,
+        device_id=vehicle.device_id,
+        location_id=loc.id,
+        location_name="Old Name",
+    )
+    other = await ChargingSessionFactory.create(
+        db_session,
+        device_id=vehicle.device_id,
+        location_id=None,
+        location_name="Old Name",
+    )
+    await db_session.commit()
+
+    response = await client.post(
+        f"/review/location/{loc.id}/edit", data={"location_name": "New Name"}
+    )
+
+    assert response.status_code == 200
+    assert (await _reload(db_session, linked.id)).location_name == "New Name"
+    assert (await _reload(db_session, other.id)).location_name == "Old Name"

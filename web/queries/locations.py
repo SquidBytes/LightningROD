@@ -10,9 +10,10 @@ import re
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 
-from sqlalchemy import select
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from db.models.charging_session import EVChargingSession
 from db.models.reference import (
     AppSettings,
     EVChargerStall,
@@ -370,6 +371,30 @@ async def inherit_network_from_location(
     if network_id is not None or not location_id:
         return network_id
     return await get_location_network_id(db, location_id)
+
+
+async def relabel_sessions(
+    db: AsyncSession, loc: EVLocationLookup, *, replaced_network_id: int | None
+) -> None:
+    """Copy a location's name and network onto the sessions linked to it.
+
+    Only sessions with no network, or still on `replaced_network_id`, change network.
+    """
+    linked = EVChargingSession.location_id == loc.id
+    await db.execute(
+        update(EVChargingSession).where(linked).values(location_name=loc.location_name)
+    )
+    if loc.network_id is None:
+        return
+    inherited = or_(
+        EVChargingSession.network_id.is_(None),
+        EVChargingSession.network_id == replaced_network_id,
+    )
+    await db.execute(
+        update(EVChargingSession)
+        .where(linked, inherited)
+        .values(network_id=loc.network_id)
+    )
 
 
 @dataclass(frozen=True)

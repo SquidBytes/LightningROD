@@ -293,3 +293,38 @@ async def test_csv_export_keeps_two_decimal_places(client, db_session):
 
     assert response.status_code == 200
     assert ",15.00," in response.text
+
+
+@pytest.mark.db
+async def test_update_session_takes_the_picked_locations_name(client, db_session):
+    """PUT /charging/sessions/{id} with a location_id stores that location's name,
+    whatever text the name box still holds."""
+    vehicle = await VehicleFactory.create(db_session)
+    net = await NetworkFactory.create(db_session, network_name="WorkNet")
+    loc = await LocationLookupFactory.create(
+        db_session, network_id=net.id, location_name="Work", is_verified=True
+    )
+    session = await ChargingSessionFactory.create(
+        db_session, device_id=vehicle.device_id, location_name="Unknown Location"
+    )
+    await db_session.commit()
+
+    response = await client.put(
+        f"/charging/sessions/{session.id}",
+        data={
+            "network_id": str(net.id),
+            "location_id": str(loc.id),
+            "location_name": "Unknown Location",
+        },
+    )
+
+    assert response.status_code == 200
+    reloaded = (
+        await db_session.execute(
+            select(EVChargingSession)
+            .where(EVChargingSession.id == session.id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one()
+    assert reloaded.location_id == loc.id
+    assert reloaded.location_name == "Work"

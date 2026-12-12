@@ -25,6 +25,7 @@ For feature documentation, see the docs site at
 
 ### Fixed
 
+- Renaming or merging a location now updates the name shown on its charging sessions, and picking a location while editing a session shows that location's name
 - Error messages from saves, deletes and uploads now appear as a toast on every page
 - Saving a vehicle whose VIN or device ID already exists now shows an error instead of a success toast
 

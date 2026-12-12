@@ -20,6 +20,11 @@ from db.models.reference import (
 )
 from web.dependencies import DbSession
 from web.money import to_money
+from web.queries.locations import (
+    LOCATION_MATCH_RADIUS_M,
+    haversine_meters,
+    relabel_sessions,
+)
 from web.queries.settings import get_all_networks
 from web.queries.vehicles import get_active_vehicle, get_all_vehicles
 from web.services.source_system import SourceSystem
@@ -726,6 +731,7 @@ async def edit_location(
     )
     loc = result.scalar_one_or_none()
     if loc:
+        old_network_id = loc.network_id
         loc.location_name = location_name
         loc.address = address.strip() or None
         loc.location_type = location_type.strip() or None
@@ -733,6 +739,7 @@ async def edit_location(
         loc.latitude = float(latitude) if latitude.strip() else None
         loc.longitude = float(longitude) if longitude.strip() else None
         loc.cost_per_kwh = to_money(cost_per_kwh)
+        await relabel_sessions(db, loc, replaced_network_id=old_network_id)
     # Refresh the partial that matches the caller tab.
     if return_to == "approved":
         ctx = await _approved_tree_context(db)
@@ -1052,9 +1059,10 @@ async def merge_location(
         .values(location_id=target_id)
     )
 
+    await relabel_sessions(db, target, replaced_network_id=source.network_id)
+
     # Create GPS alias from source coordinates for future location memory
     if source.latitude is not None and source.longitude is not None:
-        from web.queries.locations import LOCATION_MATCH_RADIUS_M, haversine_meters
         # Check if an existing alias for the same target is already within 100m
         existing_aliases_result = await db.execute(
             select(EVLocationGPSAlias).where(
