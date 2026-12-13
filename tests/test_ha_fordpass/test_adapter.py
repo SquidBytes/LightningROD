@@ -18,6 +18,7 @@ from tests.test_ha_fordpass.states import (
     DEVICE,
     IMPERIAL,
     METRIC,
+    charge_history_state,
     charge_log_state,
     deliver,
     entity_id,
@@ -235,6 +236,32 @@ async def test_the_charge_log_is_one_session_however_often_it_arrives(db_session
     assert (session.energy_kwh, session.start_soc, session.end_soc) == (30.0, 40, 80)
     assert (session.charge_type, session.charging_kw) == ("AC", 9.0)
     assert (utc(session.session_start_utc), utc(session.recorded_at)) == (_at(0), _at(120))
+
+
+async def test_the_charge_history_adds_only_the_charges_not_yet_stored(db_session):
+    """The newest charge arrives on both entities; the older two only in the history."""
+    newest = charge_log_state(_at(3000))
+    await deliver(db_session, "energytransferlogentry", newest)
+    history = charge_history_state(newest, charge_log_state(_at(1500)), charge_log_state(_at(0)))
+
+    for sent in (3200, 3300):
+        await deliver(db_session, "etl", {**history, "last_updated": _at(sent).isoformat()})
+
+    sessions = sorted(await _all(db_session, EVChargingSession), key=lambda s: s.session_start_utc)
+    assert [utc(s.session_start_utc) for s in sessions] == [_at(0), _at(1500), _at(3000)]
+    assert {s.energy_kwh for s in sessions} == {30.0}
+
+
+async def test_the_charge_history_fills_gaps_and_keeps_what_is_stored(db_session):
+    await deliver(db_session, "energytransferlogentry", charge_log_state(_at(0), energy=30.0))
+    (session,) = await _all(db_session, EVChargingSession)
+    session.end_soc, session.edited_fields = None, ["energy_kwh"]
+    session.energy_kwh = 31.5
+
+    await deliver(db_session, "etl", charge_history_state(charge_log_state(_at(0), energy=30.0)))
+
+    (session,) = await _all(db_session, EVChargingSession)
+    assert (session.energy_kwh, session.end_soc, session.start_soc) == (31.5, 80, 40)
 
 
 async def test_a_backfilled_session_takes_the_temperature_of_its_own_day(db_session):

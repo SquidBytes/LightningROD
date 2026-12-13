@@ -80,6 +80,17 @@ def charge_log_state(
     return _state(str(energy), attributes, end, sent=sent)
 
 
+def charge_history_state(*logs: dict, sent: datetime | None = None) -> dict:
+    """The etl entity holding these charge-log states' entries, newest first, with Ford's ids."""
+    entries = [
+        {"id": f"entry-{n}", "deviceId": DEVICE,
+         **{k: v for k, v in log["attributes"].items() if k != "friendly_name"}}
+        for n, log in enumerate(logs)
+    ]
+    at = datetime.fromisoformat(logs[0]["last_changed"])
+    return _state(len(entries), {"etl": entries, "friendly_name": "fordpass etl"}, at, sent=sent)
+
+
 async def deliver(
     db: AsyncSession, slug: str, state: dict, ctx: IngestContext = METRIC, device_id: str = DEVICE,
 ):

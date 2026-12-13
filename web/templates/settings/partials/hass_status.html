@@ -80,6 +80,15 @@
                 </div>
             </div>
 
+            <div class="flex items-center gap-2 mt-2">
+                <span class="text-sm text-base-content/60">Charge history:</span>
+                {% if health.charge_history is number %}
+                    <span class="text-sm">{{ health.charge_history }} charge{{ 's' if health.charge_history != 1 }} read from Ford's log</span>
+                {% else %}
+                    <span class="text-sm text-base-content/40">Off. Enable the FordPass "etl" sensor in Home Assistant to fill in past charges.</span>
+                {% endif %}
+            </div>
+
             <!-- Last Error -->
             {% if health.last_error %}
             <div class="alert alert-error text-sm mt-2">

@@ -20,6 +20,7 @@ from web.services.sources.ford.ha_fordpass.parser import (
     CHARGE_LOG_IGNORED,
     CHARGE_LOG_READ,
     PARSERS,
+    parse_charge_history,
     parse_energy_transfer,
     parse_events_entity,
     parse_metrics_entity,
@@ -229,5 +230,45 @@ def test_a_dead_reckoned_position_is_left_out():
     assert not [o for o in parsed if isinstance(o, PositionObservation)]
 
 
-def test_three_entities_are_read():
-    assert sorted(PARSERS) == ["energytransferlogentry", "events", "metrics"]
+# --- etl: Ford's log of recent charges -------------------------------------------
+
+
+def _history(*starts: str) -> dict:
+    """An etl state with one entry per start, in the order given."""
+    entry = _charge_log()["attributes"]
+    entries = [
+        {**entry, "id": f"entry-{n}", "energyTransferDuration": {"begin": start, "totalTime": 60}}
+        for n, start in enumerate(starts)
+    ]
+    return {"state": len(entries), "attributes": {"etl": entries, "friendly_name": "etl"}}
+
+
+def test_the_history_is_one_session_per_entry_oldest_first():
+    sessions = parse_charge_history(
+        _history("2025-11-29T10:00:00Z", "2025-11-27T16:05:09Z"), DEVICE, METRIC
+    )
+
+    assert [s.values["session_start_utc"].day for s in sessions] == [27, 29]
+    assert all(s.is_source_record and s.raw == {} for s in sessions)
+    assert sessions[0].values["energy_kwh"] == 60.19749
+
+
+def test_history_distance_is_km_and_left_out_when_home_assistant_is_imperial():
+    """ha-fordpass rewrites the newest entry's distance in miles there."""
+    state = _history("2025-11-27T16:05:09Z")
+
+    (metric,) = parse_charge_history(state, DEVICE, METRIC)
+    (imperial,) = parse_charge_history(state, DEVICE, IMPERIAL)
+
+    assert metric.values["distance_added"] == 367.5
+    assert "distance_added" not in imperial.values
+    assert imperial.values["energy_kwh"] == metric.values["energy_kwh"]
+
+
+@pytest.mark.parametrize("attributes", [{}, {"etl": None}, {"etl": "x"}, {"etl": [None, {}]}])
+def test_a_history_with_nothing_readable_is_no_session(attributes):
+    assert parse_charge_history({"state": 0, "attributes": attributes}, DEVICE, METRIC) == []
+
+
+def test_four_entities_are_read():
+    assert sorted(PARSERS) == ["energytransferlogentry", "etl", "events", "metrics"]
