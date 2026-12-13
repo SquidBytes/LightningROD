@@ -21,6 +21,7 @@ LightningROD connects to [Home Assistant](https://www.home-assistant.io/) throug
 | `Metrics` | Battery and vehicle history, position, trips | No. **Enable it.** |
 | `Events` | Exact distance, energy and temperatures on a trip | No. **Enable it.** |
 | `Energy Transfer Log Entry` | Charging sessions | Yes |
+| `etl` (entity ID ends in `_etl`) | Optional. Fills in past charges | No |
 
 In Home Assistant, go to **Settings → Devices & Services → FordPass → 1 device**,
 open the entity list, find `Metrics` and `Events`, and enable each one. It can
@@ -103,6 +104,17 @@ Charging sessions are created automatically from `energytransferlogentry` events
 Sessions created from Home Assistant are tagged with a **HASS** data source badge on the sessions page.
 
 Duplicate detection keeps the same session from being recorded twice. Sessions are matched on start time, energy delivered, and source system.
+
+### Charge History (optional)
+
+ha-fordpass 2026.12 and later can expose Ford's log of your recent charges, not only the last one. The sensor's entity ID ends in `_etl` and it is **disabled by default**. Enable it in Home Assistant and LightningROD reads it with no further setup. The **Connection Status** card shows how many charges it holds.
+
+- It holds the last 20 charges when Home Assistant starts, and up to 50 as new ones are added.
+- Charges LightningROD does not have yet are added as sessions. This covers charges from before it was connected and any it missed while offline.
+- Charges it already has are left as they are. Only blank fields are filled in, and anything you edited is kept.
+- Everything else works as before. Sessions are still created from `Energy Transfer Log Entry` whether or not this sensor is on.
+
+If Home Assistant is set to miles, distance added is not read from this sensor, because ha-fordpass does not report it reliably there. Sessions recorded live still have it.
 
 ### Vehicle Telemetry
 

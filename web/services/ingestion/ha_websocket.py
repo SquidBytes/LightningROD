@@ -91,7 +91,17 @@ class HAWebSocketRuntime:
     @property
     def health(self) -> dict[str, Any]:
         """A copy of the current health metrics, with the last value seen per mapped field."""
-        return {**self._health, "last_seen": self._diagnostics.snapshot()}
+        return {
+            **self._health,
+            "last_seen": self._diagnostics.snapshot(),
+            "charge_history": self._charge_history_count(),
+        }
+
+    def _charge_history_count(self) -> int | None:
+        """Charges the history sensor lists; None while it is off in Home Assistant."""
+        state = self._entity_states.get(f"sensor.fordpass_{self.detected_vin}_etl") or {}
+        entries = (state.get("attributes") or {}).get("etl")
+        return len(entries) if isinstance(entries, list) else None
 
     @property
     def _ctx(self) -> IngestContext:
