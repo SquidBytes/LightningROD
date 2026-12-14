@@ -62,6 +62,7 @@ KEEP = "keep"
 _CURATED = "curated or from the approved location; fill-only"
 
 SESSION_PRECEDENCE: dict[str, Rule] = {
+    "energy_transfer_log_id": Rule(SourceSystem.HA_FORDPASS, "Ford's id for the log entry; only the log carries it"),
     "session_start_utc": Rule(SourceSystem.HA_FORDPASS, "Ford's log timestamps; FCON's are per-minute samples"),
     "session_end_utc": Rule(SourceSystem.HA_FORDPASS, "Ford's log timestamps; FCON's are per-minute samples"),
     "charge_duration_seconds": Rule(SourceSystem.HA_FORDPASS, "measured by the vehicle for the whole charge"),
@@ -218,6 +219,17 @@ async def _same_charge(
 ) -> tuple[EVChargingSession | None, EVChargingSession | None, int | None]:
     """(this source's own row, another source's row to merge into, a protected row's id)."""
     source, start = obs.source_system, obs.values["session_start_utc"]
+    # Ford's id names the charge outright, whatever times a row was stored with.
+    if (log_id := obs.values.get("energy_transfer_log_id")) is not None:
+        known = await db.scalar(
+            select(EVChargingSession).where(
+                EVChargingSession.device_id == obs.device_id,
+                EVChargingSession.energy_transfer_log_id == log_id,
+                EVChargingSession.source_system.in_(INGESTED),
+            )
+        )
+        if known is not None:
+            return (known, None, None) if known.source_system == source else (None, known, None)
     own = await db.scalar(
         select(EVChargingSession).where(
             EVChargingSession.device_id == obs.device_id,

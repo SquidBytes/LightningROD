@@ -36,7 +36,7 @@ ev_charging_networks
 
 The `ev_charging_session` table includes:
 
-- **Identity**: `id`, `session_id` (UUID), `device_id`
+- **Identity**: `id`, `session_id` (UUID), `device_id`, `energy_transfer_log_id` (Ford's ID for the charge)
 - **Type/Location**: `charge_type`, `location_name`, `location_type`, `network_id`, `location_id`, `is_free`
 - **Power**: `charging_voltage`, `charging_amperage`, `charging_kw`, `max_power`, `min_power`
 - **Timestamps**: `session_start_utc`, `session_end_utc`, `estimated_end_utc`, `recorded_at`

@@ -250,6 +250,20 @@ async def test_the_charge_history_adds_only_the_charges_not_yet_stored(db_sessio
     sessions = sorted(await _all(db_session, EVChargingSession), key=lambda s: s.session_start_utc)
     assert [utc(s.session_start_utc) for s in sessions] == [_at(0), _at(1500), _at(3000)]
     assert {s.energy_kwh for s in sessions} == {30.0}
+    # The newest was stored from the entity that carries no id.
+    assert [s.energy_transfer_log_id for s in sessions] == ["entry-2", "entry-1", "entry-0"]
+
+
+async def test_fords_id_finds_a_charge_whose_start_has_moved(db_session):
+    history = charge_history_state(charge_log_state(_at(0)))
+    await deliver(db_session, "etl", history)
+    (session,) = await _all(db_session, EVChargingSession)
+    session.session_start_utc = _at(-300)
+
+    await deliver(db_session, "etl", {**history, "last_updated": _at(500).isoformat()})
+
+    (session,) = await _all(db_session, EVChargingSession)
+    assert utc(session.session_start_utc) == _at(-300)
 
 
 async def test_the_charge_history_fills_gaps_and_keeps_what_is_stored(db_session):

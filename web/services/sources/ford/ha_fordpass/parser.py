@@ -8,7 +8,8 @@ carrying a Ford payload that ha-fordpass passes through unchanged:
   it adds detail to a trip and never makes one.
 - `energytransferlogentry`: Ford's log of the last finished charge.
 - `etl`: the same log for the last 20 to 50 charges. Off by default in
-  ha-fordpass; when on, it fills in charges the other entity never showed.
+  ha-fordpass; when on, it fills in charges the other entity never showed
+  and gives each charge Ford's own id.
 """
 
 from __future__ import annotations
@@ -261,6 +262,8 @@ def parse_charge_history(new_state: dict, device_id: str, ctx: IngestContext) ->
         values, _ = _numbers(CHARGE_HISTORY_MAP, entry, ctx)
         if not metric:
             values.pop("distance_added", None)
+        if log_id := entry.get("id"):
+            values["energy_transfer_log_id"] = str(log_id)
         sessions += _session(entry, device_id, ctx, values, {})
     return sessions
 

@@ -160,6 +160,7 @@ payload. Thermal context is pulled from per-device caches populated by the
 | `max_power` / `min_power` | `…power.max` / `.min` (W→kW) | kW | Yes | |
 | `distance_added` | `…plugDetails.totalDistanceAdded` | km | Yes | HA-unit-localized; converted back. |
 | `address` / `latitude` / `longitude` | `…location.*` | ° / text | Yes | |
+| `energy_transfer_log_id` | `etl[].id` | text | Yes | Ford's ID for the charge. Only the optional `etl` sensor carries it. |
 | `location_name` | matched location, else `…location.name` / address city | text | Yes | A verified location's name wins over the vehicle-reported one. |
 | `location_type` | matched location | text | Yes (derived) | Copied from the location record. |
 | `network_id` | matched location, else `…location.network` | — | Yes | The location's network wins over the payload's. |
