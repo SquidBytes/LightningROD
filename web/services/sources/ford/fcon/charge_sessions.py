@@ -2,18 +2,19 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models.charging_session import EVChargingSession
 from db.models.fcon_raw_sample import FconRawSample
 from web.queries.locations import LOCATION_MATCH_RADIUS_M, haversine_meters
-from web.services.pipeline.derive import derive_session
 from web.services.pipeline.observation import SessionObservation
 from web.services.pipeline.sessions import upsert_session
 from web.services.sources.ford.fcon.history import telemetry_since_boundary
 from web.services.sources.ford.fcon.identity import SOURCE_SYSTEM
-from web.services.sources.ford.samples import charge_sample
+from web.services.sources.ford.sessions import session_if_ended
 
 
 def schedule_location_name(schedules: dict | None, lat: float, lon: float) -> str | None:
@@ -28,11 +29,6 @@ def schedule_location_name(schedules: dict | None, lat: float, lon: float) -> st
     return None
 
 
-def _is_unplug(payload: dict) -> bool:
-    sample = charge_sample(payload)
-    return sample is not None and sample.unplugged
-
-
 async def _latest_schedules(db: AsyncSession, config_id: int | None) -> dict | None:
     stmt = select(FconRawSample.payload).where(FconRawSample.endpoint == "charge-schedules")
     if config_id is not None:
@@ -44,16 +40,11 @@ async def record_session_if_ended(
     db: AsyncSession, device_id: str, payload: dict, config_id: int | None = None
 ) -> EVChargingSession | None:
     """If this telemetry sample is an unplug that closes a charge, write the session."""
-    current = charge_sample(payload)
-    if current is None or not current.unplugged:
+    history = partial(telemetry_since_boundary, db, device_id)
+    ended = await session_if_ended(payload, history)
+    if ended is None:
         return None
-    payloads = await telemetry_since_boundary(db, device_id, current.at, _is_unplug)
-    samples = [s for p in payloads if (s := charge_sample(p)) is not None]
-    if not samples or samples[-1].at != current.at:
-        samples.append(current)
-    fields = derive_session(samples)
-    if fields is None:
-        return None
+    current, fields = ended
     name = None
     if fields["latitude"] is not None:
         name = schedule_location_name(

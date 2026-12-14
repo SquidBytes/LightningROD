@@ -1,9 +1,10 @@
 """ha-fordpass adapter: one Home Assistant state in, rows from the shared writers out.
 
 `parser.py` turns a state into observations and never touches the database;
-this module hands them to the pipeline. Trips are folded from the `metrics`
-samples in `ha_raw_events` when the ignition-off sample arrives, as
-FordConnect folds them from its own archive.
+this module hands them to the pipeline. Trips and charge sessions are folded
+from the `metrics` samples in `ha_raw_events` when the ignition-off or unplug
+sample arrives, as FordConnect folds them from its own archive. Ford's charge
+log then refines the session.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ from web.services.sources.ford.ha_fordpass.parser import (
 )
 from web.services.sources.ford.history import since_boundary
 from web.services.sources.ford.metrics import parse_time
+from web.services.sources.ford.sessions import session_if_ended
 from web.services.sources.ford.trips import History, record_trip_if_ended
 from web.services.vehicles.auto_create import ensure_vehicle
 from web.util.device_ids import redact, short_device
@@ -59,14 +61,16 @@ def _ford_payload(new_state: dict) -> dict:
     return {"metrics": new_state.get("attributes") or {}, "updateTime": sent}
 
 
-def _metrics_history(db: AsyncSession, device_id: str) -> History:
-    """Archived metrics states since the previous ignition-off, as Ford payloads."""
+def _metrics_history(
+    db: AsyncSession, device_id: str, *, include_boundary: bool = True
+) -> History:
+    """Archived metrics states since the previous boundary state, as Ford payloads."""
     filters = (HARawEvent.device_id == device_id, HARawEvent.slug == "metrics")
 
     async def history(until: datetime, is_boundary) -> list[dict]:
         states = await since_boundary(
             db, HARawEvent, filters, until,
-            lambda state: is_boundary(_ford_payload(state)), include_boundary=True,
+            lambda state: is_boundary(_ford_payload(state)), include_boundary=include_boundary,
         )
         return [_ford_payload(state) for state in states]
 
@@ -86,6 +90,19 @@ async def _archived_trip_record(
     return parse_events_entity(state, device_id, ctx) if isinstance(state, dict) else []
 
 
+async def _record_session_if_ended(
+    db: AsyncSession, device_id: str, payload: dict, ctx: IngestContext
+) -> None:
+    """If this metrics state is an unplug that closes a charge, write the session."""
+    ended = await session_if_ended(
+        payload, _metrics_history(db, device_id, include_boundary=False),
+        parse_time(payload["updateTime"]),
+    )
+    if ended is not None:
+        current, fields = ended
+        await upsert_session(db, SessionObservation(device_id, current.at, fields, ctx.source_system))
+
+
 async def _write(
     db: AsyncSession, entity: FordpassEntity, new_state: dict, parsed: list[Parsed],
     ctx: IngestContext, trips_only: bool,
@@ -101,8 +118,10 @@ async def _write(
             elif isinstance(obs, SessionObservation):
                 await upsert_session(db, obs)
     if entity.slug == "metrics":
-        # Before the regen below, which only lands on a trip already stored.
         payload = _ford_payload(new_state)
+        if not trips_only:
+            await _record_session_if_ended(db, device_id, payload, ctx)
+        # Before the regen below, which only lands on a trip already stored.
         trip = await record_trip_if_ended(
             db, device_id, payload, ctx.source_system, _metrics_history(db, device_id),
             parse_time(payload["updateTime"]),

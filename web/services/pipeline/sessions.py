@@ -19,7 +19,7 @@ from db.models.battery_status import EVBatteryStatus
 from db.models.charging_session import EVChargingSession
 from db.models.vehicle_status import EVVehicleStatus
 from web.queries.locations import get_location_defaults, resolve_location
-from web.queries.sessions import find_matching_sessions
+from web.queries.sessions import DUPLICATE_WINDOW, find_matching_sessions
 from web.queries.settings import resolve_network
 from web.queries.trips import nearest_gps
 from web.services.pipeline.edited import unedited
@@ -31,6 +31,7 @@ from web.services.source_merge import (
     merge_values,
 )
 from web.services.source_system import INGESTED, SourceSystem
+from web.util.timestamps import utc
 
 logger = logging.getLogger("lightningrod.pipeline.sessions")
 
@@ -214,6 +215,28 @@ async def _location_fields(
     }
 
 
+async def _counterpart(db: AsyncSession, obs: SessionObservation) -> EVChargingSession | None:
+    """This source's estimate of the charge a record reports, or the record an estimate repeats.
+
+    Paired on start time alone: a record counts energy at the charger and an
+    estimate counts it in the pack, so the two differ by the charging losses.
+    """
+    start = obs.values["session_start_utc"]
+    rows = await db.scalars(
+        select(EVChargingSession).where(
+            EVChargingSession.device_id == obs.device_id,
+            EVChargingSession.source_system == obs.source_system,
+            EVChargingSession.is_source_record != obs.is_source_record,
+            EVChargingSession.session_start_utc.between(
+                start - DUPLICATE_WINDOW, start + DUPLICATE_WINDOW
+            ),
+        )
+    )
+    return min(
+        rows.all(), key=lambda row: abs(utc(row.session_start_utc) - utc(start)), default=None
+    )
+
+
 async def _same_charge(
     db: AsyncSession, obs: SessionObservation
 ) -> tuple[EVChargingSession | None, EVChargingSession | None, int | None]:
@@ -239,6 +262,8 @@ async def _same_charge(
     )
     if own is not None:
         return own, None, None
+    if (counterpart := await _counterpart(db, obs)) is not None:
+        return counterpart, None, None
     matches = await find_matching_sessions(db, obs.device_id, start, obs.values.get("energy_kwh"))
     def first(wanted) -> int | None:
         return next((mid for mid, other in matches if wanted(other)), None)
@@ -275,10 +300,16 @@ async def upsert_session(db: AsyncSession, obs: SessionObservation) -> EVChargin
         values.update(await _location_fields(db, obs, lat, lon))
 
     if own is not None:
-        refresh_own_row(own, values, fill_only=obs.is_source_record)
+        if obs.is_source_record and not own.is_source_record:
+            # The record replaces the estimate's measured columns, once.
+            apply_session_merge(own, values, source)
+            own.is_source_record = True
+        else:
+            refresh_own_row(own, values, fill_only=own.is_source_record)
         return own
     if other is not None:
         apply_session_merge(other, {**values, "source_system": source}, source)
+        other.is_source_record = other.is_source_record or obs.is_source_record
         return other
 
     values.setdefault("original_timestamp", values["session_start_utc"])
@@ -286,6 +317,7 @@ async def upsert_session(db: AsyncSession, obs: SessionObservation) -> EVChargin
         device_id=obs.device_id,
         source_system=source,
         is_complete=True,
+        is_source_record=obs.is_source_record,
         recorded_at=obs.recorded_at,
         ingest_schema_version=INGEST_SCHEMA_VERSION.get(source),
         duplicate_of_id=protected_id,

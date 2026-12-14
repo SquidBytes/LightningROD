@@ -228,6 +228,101 @@ async def test_entities_that_only_repeat_metrics_are_not_read(db_session, slug):
 # --- charge sessions --------------------------------------------------------------
 
 
+async def _charge(db, ctx=METRIC, *, charging: str = "IN_PROGRESS"):
+    """Plugged in for two hours, 50 to 80 kWh in the pack, then unplugged."""
+    for minutes, plug, energy, soc in (
+        (-5, "DISCONNECTED", 50.0, 40.0),
+        (0, "CONNECTED", 50.0, 40.0),
+        (60, "CONNECTED", 65.0, 60.0),
+        (120, "CONNECTED", 80.0, 80.0),
+        (125, "DISCONNECTED", 80.0, 80.0),
+    ):
+        await deliver(db, "metrics", metrics_state(
+            _at(minutes), "OFF", 1000.0, xevPlugChargerStatus=plug,
+            xevBatteryChargeDisplayStatus=charging if plug == "CONNECTED" else "NOT_READY",
+            xevBatteryEnergyRemaining=energy, xevBatteryStateOfCharge=soc,
+        ), ctx)
+
+
+async def test_an_unplug_writes_the_charge_from_the_metrics_readings(db_session):
+    await _charge(db_session)
+
+    (session,) = await _all(db_session, EVChargingSession)
+    assert (utc(session.session_start_utc), utc(session.session_end_utc)) == (_at(0), _at(125))
+    assert (session.energy_kwh, session.start_soc, session.end_soc) == (30.0, 40, 80)
+    assert (session.source_system, session.is_source_record) == ("ha_fordpass", False)
+
+
+async def test_plugging_in_without_charging_is_no_session(db_session):
+    await _charge(db_session, charging="NOT_READY")
+
+    assert await _all(db_session, EVChargingSession) == []
+
+
+async def test_fords_charge_log_refines_the_session_the_readings_made(db_session):
+    await _charge(db_session)
+
+    log = charge_log_state(_at(2), energy=31.2, sent=_at(130))
+    await deliver(db_session, "energytransferlogentry", log)
+
+    (session,) = await _all(db_session, EVChargingSession)
+    assert (utc(session.session_start_utc), session.energy_kwh) == (_at(2), 31.2)
+    assert (session.plug_status, session.is_source_record) == ("DISCONNECTED", True)
+
+    # Once refined, the log arriving again only fills gaps.
+    session.energy_kwh, session.end_soc = 29.0, None
+    await deliver(db_session, "energytransferlogentry", {**log, "last_updated": _at(140).isoformat()})
+
+    (session,) = await _all(db_session, EVChargingSession)
+    assert (session.energy_kwh, session.end_soc) == (29.0, 80)
+
+
+async def test_the_log_refines_it_whatever_energy_the_readings_made_of_it(db_session):
+    """The log counts energy at the charger, the readings in the pack."""
+    await _charge(db_session)
+
+    await deliver(db_session, "energytransferlogentry", charge_log_state(_at(2), energy=36.0, sent=_at(130)))
+
+    (session,) = await _all(db_session, EVChargingSession)
+    assert (session.energy_kwh, session.is_source_record) == (36.0, True)
+
+
+async def test_the_charge_history_refines_it_too_and_names_it(db_session):
+    await _charge(db_session)
+
+    await deliver(db_session, "etl", charge_history_state(charge_log_state(_at(2), energy=31.2)))
+
+    (session,) = await _all(db_session, EVChargingSession)
+    assert (session.energy_kwh, session.energy_transfer_log_id) == (31.2, "entry-0")
+    assert session.is_source_record
+
+
+async def test_readings_that_follow_fords_log_only_fill_its_gaps(db_session):
+    """Home Assistant was offline for the charge; the log was there on reconnect."""
+    await deliver(db_session, "energytransferlogentry", charge_log_state(_at(2), energy=31.2, sent=_at(-10)))
+
+    await _charge(db_session)
+
+    (session,) = await _all(db_session, EVChargingSession)
+    assert (utc(session.session_start_utc), session.energy_kwh) == (_at(2), 31.2)
+    assert session.plug_status == "DISCONNECTED"
+
+
+async def test_replaying_trips_only_writes_no_session(db_session):
+    await _charge(db_session)
+    for session in await _all(db_session, EVChargingSession):
+        await db_session.delete(session)
+    await db_session.flush()
+
+    await adapter.ingest_event(
+        entity_id("metrics"),
+        metrics_state(_at(125), "OFF", 1000.0, xevPlugChargerStatus="DISCONNECTED"),
+        METRIC, db_session, trips_only=True,
+    )
+
+    assert await _all(db_session, EVChargingSession) == []
+
+
 async def test_the_charge_log_is_one_session_however_often_it_arrives(db_session):
     for sent in (125, 130, 600):
         await deliver(db_session, "energytransferlogentry", charge_log_state(_at(0), sent=_at(sent)))

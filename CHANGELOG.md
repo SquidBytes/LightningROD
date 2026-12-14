@@ -12,6 +12,7 @@ For feature documentation, see the docs site at
 - Home Assistant now records about 20 more readings it already receives, such as ignition, gear, tire pressure, 12 V battery, motor volts and amps, and outside temperature
 - Trips from Home Assistant now pick up Ford's speed, acceleration and deceleration coaching scores
 - The Home Assistant status card warns when the event archive is off, because trips are not recorded without it
+- Home Assistant now records a charging session from the vehicle's own readings when it is unplugged, then refines it from Ford's charge log; a charge Ford never logs is no longer missed
 - Past charges are filled in from Ford's charge history when the FordPass `etl` sensor is enabled in Home Assistant
 - Charging sessions read from Ford's charge history keep Ford's ID for the charge, shown in the session drawer
 - Added `LR_LOG_LEVEL` to control log verbosity; logs now carry timestamps and one line per Home Assistant event
