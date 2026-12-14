@@ -250,6 +250,7 @@ def test_the_history_is_one_session_per_entry_oldest_first():
 
     assert [s.values["session_start_utc"].day for s in sessions] == [27, 29]
     assert all(s.is_source_record and s.raw == {} for s in sessions)
+    assert [s.values["energy_transfer_log_id"] for s in sessions] == ["entry-1", "entry-0"]
     assert sessions[0].values["energy_kwh"] == 60.19749
 
 

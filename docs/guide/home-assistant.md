@@ -112,6 +112,7 @@ ha-fordpass 2026.12 and later can expose Ford's log of your recent charges, not 
 - It holds the last 20 charges when Home Assistant starts, and up to 50 as new ones are added.
 - Charges LightningROD does not have yet are added as sessions. This covers charges from before it was connected and any it missed while offline.
 - Charges it already has are left as they are. Only blank fields are filled in, and anything you edited is kept.
+- Each charge it lists gets Ford's own ID stored on the session (shown as **Ford log ID** in the session drawer). A charge with an ID is recognised by it from then on.
 - Everything else works as before. Sessions are still created from `Energy Transfer Log Entry` whether or not this sensor is on.
 
 If Home Assistant is set to miles, distance added is not read from this sensor, because ha-fordpass does not report it reliably there. Sessions recorded live still have it.

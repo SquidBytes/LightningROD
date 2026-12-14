@@ -37,6 +37,9 @@ class EVChargingSession(IngestMetaMixin, IngestVersionMixin, EditedFieldsMixin, 
         Uuid(as_uuid=True), default=uuid.uuid4, nullable=False
     )
     device_id: Mapped[str] = mapped_column(String, nullable=False)
+    # Ford's own id for this charge in its energy transfer log; blank until
+    # a source that carries it reports the charge.
+    energy_transfer_log_id: Mapped[str | None] = mapped_column(String)
 
     # Session type and location
     charge_type: Mapped[str | None] = mapped_column(String)
@@ -123,6 +126,7 @@ class EVChargingSession(IngestMetaMixin, IngestVersionMixin, EditedFieldsMixin, 
         UniqueConstraint("session_id", name="uq_ev_charging_session_session_id"),
         Index("idx_ev_charging_session_session_start_utc", "session_start_utc"),
         Index("idx_ev_charging_session_device_id", "device_id"),
+        Index("idx_ev_charging_session_energy_transfer_log_id", "energy_transfer_log_id"),
         Index("idx_ev_charging_session_source_system", "source_system"),
         Index(
             "idx_ev_charging_session_is_complete",

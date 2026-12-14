@@ -624,6 +624,14 @@
                     {% endif %}
                 </dd>
             </div>
+            {% if session.energy_transfer_log_id %}
+            <div class="flex justify-between gap-4">
+                <dt class="text-base-content/60 text-base shrink-0">Ford log ID</dt>
+                <dd class="text-base-content text-base font-mono text-right truncate" title="{{ session.energy_transfer_log_id }}">
+                    {{ session.energy_transfer_log_id|truncate(18, killwords=True, end='...') }}
+                </dd>
+            </div>
+            {% endif %}
             <div class="flex justify-between gap-4">
                 <dt class="text-base-content/60 text-base shrink-0">Vehicle</dt>
                 <dd class="text-base-content text-base text-right truncate">
