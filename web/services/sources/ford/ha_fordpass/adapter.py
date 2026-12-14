@@ -96,7 +96,7 @@ async def _record_session_if_ended(
     """If this metrics state is an unplug that closes a charge, write the session."""
     ended = await session_if_ended(
         payload, _metrics_history(db, device_id, include_boundary=False),
-        parse_time(payload["updateTime"]),
+        parse_time(payload["updateTime"]), archived_only=True,
     )
     if ended is not None:
         current, fields = ended

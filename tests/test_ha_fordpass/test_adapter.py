@@ -228,7 +228,7 @@ async def test_entities_that_only_repeat_metrics_are_not_read(db_session, slug):
 # --- charge sessions --------------------------------------------------------------
 
 
-async def _charge(db, ctx=METRIC, *, charging: str = "IN_PROGRESS"):
+async def _charge(db, ctx=METRIC, *, charging: str = "IN_PROGRESS", begin: float = 0):
     """Plugged in for two hours, 50 to 80 kWh in the pack, then unplugged."""
     for minutes, plug, energy, soc in (
         (-5, "DISCONNECTED", 50.0, 40.0),
@@ -238,7 +238,7 @@ async def _charge(db, ctx=METRIC, *, charging: str = "IN_PROGRESS"):
         (125, "DISCONNECTED", 80.0, 80.0),
     ):
         await deliver(db, "metrics", metrics_state(
-            _at(minutes), "OFF", 1000.0, xevPlugChargerStatus=plug,
+            _at(begin + minutes), "OFF", 1000.0, xevPlugChargerStatus=plug,
             xevBatteryChargeDisplayStatus=charging if plug == "CONNECTED" else "NOT_READY",
             xevBatteryEnergyRemaining=energy, xevBatteryStateOfCharge=soc,
         ), ctx)
@@ -286,6 +286,55 @@ async def test_the_log_refines_it_whatever_energy_the_readings_made_of_it(db_ses
     (session,) = await _all(db_session, EVChargingSession)
     assert (session.energy_kwh, session.is_source_record) == (36.0, True)
 
+
+async def test_a_charge_that_follows_a_refined_one_is_its_own_session(db_session):
+    """A short charge, its log, then a second charge minutes later."""
+    await deliver(db_session, "energytransferlogentry", charge_log_state(_at(-20), hours=0.1, energy=1.1, sent=_at(-12)))
+
+    await _charge(db_session)
+
+    first, second = sorted(await _all(db_session, EVChargingSession), key=lambda s: s.session_start_utc)
+    assert (first.energy_kwh, first.is_source_record) == (1.1, True)
+    assert (utc(second.session_start_utc), second.energy_kwh, second.is_source_record) == (_at(0), 30.0, False)
+
+
+async def test_the_log_refines_a_session_whose_start_the_readings_missed(db_session):
+    """Offline at plug-in: the readings begin an hour into the charge Ford logged."""
+    await _charge(db_session, begin=60)
+
+    await deliver(db_session, "energytransferlogentry", charge_log_state(_at(2), hours=3, sent=_at(190)))
+
+    (session,) = await _all(db_session, EVChargingSession)
+    assert (utc(session.session_start_utc), session.is_source_record) == (_at(2), True)
+
+
+async def test_an_unplug_the_archive_never_stored_closes_nothing(db_session):
+    """Archive switched off mid-charge: later readings must not close it again and again."""
+    await _charge(db_session)
+    (session,) = await _all(db_session, EVChargingSession)
+
+    for minutes in (300, 600):
+        await adapter.ingest_event(
+            entity_id("metrics"),
+            metrics_state(_at(minutes), "OFF", 1000.0, xevPlugChargerStatus="DISCONNECTED"),
+            METRIC, db_session,
+        )
+
+    (session,) = await _all(db_session, EVChargingSession)
+    assert utc(session.session_end_utc) == _at(125)
+
+
+async def test_a_record_the_user_set_aside_for_their_own_session_stays_away(db_session):
+    mine = EVChargingSession(
+        device_id=DEVICE, source_system="manual_entry", session_start_utc=_at(0),
+        energy_kwh=30.0, energy_transfer_log_id="entry-0",
+    )
+    db_session.add(mine)
+    await db_session.flush()
+
+    await deliver(db_session, "etl", charge_history_state(charge_log_state(_at(0))))
+
+    assert [s.source_system for s in await _all(db_session, EVChargingSession)] == ["manual_entry"]
 
 async def test_the_charge_history_refines_it_too_and_names_it(db_session):
     await _charge(db_session)

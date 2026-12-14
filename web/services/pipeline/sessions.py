@@ -12,14 +12,14 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models.battery_status import EVBatteryStatus
 from db.models.charging_session import EVChargingSession
 from db.models.vehicle_status import EVVehicleStatus
 from web.queries.locations import get_location_defaults, resolve_location
-from web.queries.sessions import DUPLICATE_WINDOW, find_matching_sessions
+from web.queries.sessions import find_matching_sessions
 from web.queries.settings import resolve_network
 from web.queries.trips import nearest_gps
 from web.services.pipeline.edited import unedited
@@ -218,23 +218,38 @@ async def _location_fields(
 async def _counterpart(db: AsyncSession, obs: SessionObservation) -> EVChargingSession | None:
     """This source's estimate of the charge a record reports, or the record an estimate repeats.
 
-    Paired on start time alone: a record counts energy at the charger and an
-    estimate counts it in the pack, so the two differ by the charging losses.
+    Paired on overlapping times alone: a record counts energy at the charger
+    and an estimate counts it in the pack, so the two differ by the losses.
     """
     start = obs.values["session_start_utc"]
+    end = obs.values.get("session_end_utc") or start
+    row_end = func.coalesce(EVChargingSession.session_end_utc, EVChargingSession.session_start_utc)
     rows = await db.scalars(
         select(EVChargingSession).where(
             EVChargingSession.device_id == obs.device_id,
             EVChargingSession.source_system == obs.source_system,
             EVChargingSession.is_source_record != obs.is_source_record,
-            EVChargingSession.session_start_utc.between(
-                start - DUPLICATE_WINDOW, start + DUPLICATE_WINDOW
-            ),
+            EVChargingSession.session_start_utc <= end,
+            row_end >= start,
         )
     )
     return min(
         rows.all(), key=lambda row: abs(utc(row.session_start_utc) - utc(start)), default=None
     )
+
+
+async def _settled(db: AsyncSession, obs: SessionObservation) -> bool:
+    """Whether the user already chose their own session over this source record."""
+    log_id = obs.values.get("energy_transfer_log_id")
+    if log_id is None:
+        return False
+    return await db.scalar(
+        select(EVChargingSession.id).where(
+            EVChargingSession.device_id == obs.device_id,
+            EVChargingSession.energy_transfer_log_id == log_id,
+            EVChargingSession.source_system.not_in(INGESTED),
+        ).limit(1)
+    ) is not None
 
 
 async def _same_charge(
@@ -285,6 +300,8 @@ async def upsert_session(db: AsyncSession, obs: SessionObservation) -> EVChargin
     it and flagged for the review queue.
     """
     source = obs.source_system
+    if await _settled(db, obs):
+        return None
     lat, lon = await _measured_position(db, obs)
     values = {**obs.values, "latitude": lat, "longitude": lon}
     own, other, protected_id = await _same_charge(db, obs)

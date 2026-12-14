@@ -103,7 +103,7 @@
                  while nothing is being stored, so surface it beside the counters. -->
             {% if archive_health and archive_health.enabled is false %}
             <div class="alert alert-warning text-sm mt-2">
-                <span>Event archive is off, so trips are not recorded. Turn it on under Event Archive.</span>
+                <span>Event archive is off, so trips are not recorded and a charge is only recorded once Ford logs it. Turn it on under Event Archive.</span>
             </div>
             {% endif %}
             {% if archive_health and archive_health.failures %}

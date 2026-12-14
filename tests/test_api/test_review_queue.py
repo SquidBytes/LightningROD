@@ -1942,3 +1942,23 @@ async def test_edit_location_renames_linked_sessions(client, db_session):
     assert response.status_code == 200
     assert (await _reload(db_session, linked.id)).location_name == "New Name"
     assert (await _reload(db_session, other.id)).location_name == "Old Name"
+
+
+async def test_keeping_your_own_session_takes_over_fords_id(client, db_session):
+    """So Ford's charge history does not bring the deleted duplicate back."""
+    mine = await ChargingSessionFactory.create(db_session, source_system="manual_entry")
+    fords = await ChargingSessionFactory.create(
+        db_session, source_system="ha_fordpass", energy_transfer_log_id="entry-0",
+        duplicate_of_id=mine.id, needs_review=True, review_type="duplicate",
+    )
+    await db_session.commit()
+    mine_id = mine.id
+
+    resp = await client.post(
+        f"/charging/sessions/{fords.id}/resolve-duplicate", data={"action": "keep_other"}
+    )
+
+    assert resp.status_code == 200
+    db_session.expire_all()
+    (kept,) = (await db_session.execute(select(EVChargingSession))).scalars().all()
+    assert (kept.id, kept.energy_transfer_log_id) == (mine_id, "entry-0")

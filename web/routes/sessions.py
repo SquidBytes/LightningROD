@@ -1236,6 +1236,11 @@ async def resolve_duplicate(
     elif action == "keep_other":
         # Delete this session
         other_id = session.duplicate_of_id
+        kept = await db.get(EVChargingSession, other_id) if other_id else None
+        # The kept session answers for Ford's record from now on, so the
+        # charge history does not bring the deleted one back.
+        if kept is not None and kept.energy_transfer_log_id is None:
+            kept.energy_transfer_log_id = session.energy_transfer_log_id
         await db.execute(
             delete(EVChargingSession).where(EVChargingSession.id == session_id)
         )

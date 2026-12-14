@@ -24,12 +24,13 @@ def is_unplug(payload: dict) -> bool:
 
 
 async def session_if_ended(
-    payload: dict, history: History, until: datetime | None = None
+    payload: dict, history: History, until: datetime | None = None, *, archived_only: bool = False
 ) -> tuple[ChargeSample, dict[str, Any]] | None:
     """(the unplug sample, session columns) if this sample closes a charge.
 
     `payload` is `{"metrics": ..., "updateTime": ...}`; `until` is when the
-    archive stored it, where that is not the payload's own time.
+    archive stored it, where that is not the payload's own time. With
+    `archived_only`, a sample the archive does not hold closes nothing.
     """
     current = charge_sample(payload)
     if current is None or not current.unplugged:
@@ -39,8 +40,9 @@ async def session_if_ended(
     if not samples or samples[-1].at != current.at:
         # This sample never reached the archive, so the walk began at the one
         # before it. If that one is an unplug too, what it collected is the
-        # charge already stored, not a new one.
-        if samples and samples[-1].unplugged:
+        # charge already stored, not a new one. Where the archive can be
+        # switched off, every later sample would close the same charge again.
+        if archived_only or (samples and samples[-1].unplugged):
             return None
         samples.append(current)
     fields = derive_session(samples)
