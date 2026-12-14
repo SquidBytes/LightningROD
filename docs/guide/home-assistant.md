@@ -18,9 +18,9 @@ LightningROD connects to [Home Assistant](https://www.home-assistant.io/) throug
 
 | Entity | Needed for | On by default |
 |---|---|---|
-| `Metrics` | Battery and vehicle history, position, trips | No. **Enable it.** |
+| `Metrics` | Battery and vehicle history, position, trips, charging sessions | No. **Enable it.** |
 | `Events` | Exact distance, energy and temperatures on a trip | No. **Enable it.** |
-| `Energy Transfer Log Entry` | Charging sessions | Yes |
+| `Energy Transfer Log Entry` | Ford's own figures for each charging session | Yes |
 | `etl` (entity ID ends in `_etl`) | Optional. Fills in past charges | No |
 
 In Home Assistant, go to **Settings → Devices & Services → FordPass → 1 device**,
@@ -92,7 +92,14 @@ On every successful connect, LightningROD pulls the `home` zone coordinates and 
 
 ### Charging Session Detection
 
-Charging sessions are created automatically from `energytransferlogentry` events. Each event fires once per completed charge and includes:
+A charging session is recorded in two steps, the same way for Home Assistant and FordConnect:
+
+1. **Detected from the vehicle's own readings.** When the `Metrics` sensor reports the plug disconnected after a charge, LightningROD works out the session from the readings taken while it was plugged in: start and end, state of charge, energy added to the battery, power and position. This needs the event archive, which is on by default.
+2. **Refined from Ford's charge log.** A few minutes later `Energy Transfer Log Entry` reports Ford's own record of that charge. Its values replace the worked-out ones on the same session, and it adds what the readings do not carry, such as the street address.
+
+If Ford never logs the charge, the session from step 1 stays. If LightningROD was not running during the charge, the session is created from the log alone.
+
+Ford's log entry includes:
 
 - Energy delivered (kWh)
 - SOC at start and end

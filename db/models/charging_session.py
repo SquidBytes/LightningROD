@@ -12,6 +12,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     Uuid,
+    false,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -40,6 +41,11 @@ class EVChargingSession(IngestMetaMixin, IngestVersionMixin, EditedFieldsMixin, 
     # Ford's own id for this charge in its energy transfer log; blank until
     # a source that carries it reports the charge.
     energy_transfer_log_id: Mapped[str | None] = mapped_column(String)
+    # The source's own record of the charge has been written here; until
+    # then the measured columns are an estimate folded from samples.
+    is_source_record: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
 
     # Session type and location
     charge_type: Mapped[str | None] = mapped_column(String)
