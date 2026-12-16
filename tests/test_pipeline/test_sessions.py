@@ -88,10 +88,53 @@ async def test_two_sources_merge_into_one_row_in_either_order(db_session, order)
     assert session.charging_voltage == 240.0
 
 
-async def test_a_charge_with_different_energy_is_a_separate_session(db_session):
-    await upsert_session(db_session, _ha())
-    await upsert_session(db_session, _fcon(energy_kwh=20.0))
+@pytest.mark.parametrize("order", [("ha", "fcon"), ("fcon", "ha")])
+async def test_overlapping_charges_are_one_session_whatever_the_energy(db_session, order):
+    """Ford's log counts energy at the charger, the estimate in the pack."""
+    observations = {"ha": _ha(energy_kwh=13.0), "fcon": _fcon(energy_kwh=10.0)}
+    for name in order:
+        await upsert_session(db_session, observations[name])
 
+    (session,) = await _sessions(db_session)
+    assert (session.energy_kwh, session.charging_voltage) == (13.0, 240.0)
+
+
+async def test_two_sources_reporting_back_to_back_charges_stay_two_sessions(db_session):
+    """Close starts and equal energy do not make one charge when the times are apart."""
+    ten = timedelta(minutes=10)
+    await upsert_session(db_session, _ha(session_end_utc=START + ten))
+    await upsert_session(
+        db_session,
+        _fcon(session_start_utc=START + 2 * ten, session_end_utc=START + 3 * ten, energy_kwh=10.0),
+    )
+
+    assert len(await _sessions(db_session)) == 2
+
+
+async def test_the_session_sharing_the_most_time_is_the_same_charge(db_session):
+    """The first charge's start is nearer, but only its last minute overlaps."""
+    def at(minutes):
+        return START + timedelta(minutes=minutes)
+
+    await upsert_session(db_session, _fcon(session_start_utc=at(-5), session_end_utc=at(1)))
+    await upsert_session(db_session, _fcon(session_start_utc=at(20), session_end_utc=END))
+    await upsert_session(db_session, _ha())
+
+    sessions = {s.source_system: s for s in await _sessions(db_session)}
+    assert len(sessions) == 2
+    assert utc(sessions["fcon"].session_start_utc) == at(-5)
+    assert utc(sessions["ha_fordpass"].session_start_utc) == START
+
+
+async def test_without_an_end_time_start_and_energy_decide(db_session):
+    await upsert_session(db_session, _ha(session_end_utc=None))
+    await upsert_session(db_session, _fcon())
+    assert len(await _sessions(db_session)) == 1
+
+    await upsert_session(db_session, _fcon(
+        session_start_utc=START - timedelta(minutes=20),
+        session_end_utc=START - timedelta(minutes=10), energy_kwh=20.0,
+    ))
     assert len(await _sessions(db_session)) == 2
 
 

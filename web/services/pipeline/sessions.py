@@ -10,9 +10,10 @@ sessions are never changed, nor is a field the user set on any session.
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from db.models.battery_status import EVBatteryStatus
@@ -215,27 +216,32 @@ async def _location_fields(
     }
 
 
-async def _counterpart(db: AsyncSession, obs: SessionObservation) -> EVChargingSession | None:
-    """This source's estimate of the charge a record reports, or the record an estimate repeats.
+async def _overlapping(
+    db: AsyncSession, obs: SessionObservation, *wanted: ColumnElement[bool]
+) -> EVChargingSession | None:
+    """The wanted session that shares the most time with `obs`, or None.
 
-    Paired on overlapping times alone: a record counts energy at the charger
-    and an estimate counts it in the pack, so the two differ by the losses.
+    Energy is not compared: Ford's log counts it at the charger and an
+    estimate counts it in the pack, so one charge differs by the losses.
     """
-    start = obs.values["session_start_utc"]
-    end = obs.values.get("session_end_utc") or start
+    start = utc(obs.values["session_start_utc"])
+    end = utc(obs.values.get("session_end_utc") or start)
     row_end = func.coalesce(EVChargingSession.session_end_utc, EVChargingSession.session_start_utc)
     rows = await db.scalars(
         select(EVChargingSession).where(
             EVChargingSession.device_id == obs.device_id,
-            EVChargingSession.source_system == obs.source_system,
-            EVChargingSession.is_source_record != obs.is_source_record,
             EVChargingSession.session_start_utc <= end,
             row_end >= start,
+            *wanted,
         )
     )
-    return min(
-        rows.all(), key=lambda row: abs(utc(row.session_start_utc) - utc(start)), default=None
-    )
+
+    def closeness(row: EVChargingSession) -> tuple[timedelta, timedelta]:
+        row_start = utc(row.session_start_utc)
+        shared = min(end, utc(row.session_end_utc or row_start)) - max(start, row_start)
+        return shared, -abs(row_start - start)
+
+    return max(rows.all(), key=closeness, default=None)
 
 
 async def _settled(db: AsyncSession, obs: SessionObservation) -> bool:
@@ -277,7 +283,14 @@ async def _same_charge(
     )
     if own is not None:
         return own, None, None
-    if (counterpart := await _counterpart(db, obs)) is not None:
+    # This source's estimate of the charge a record reports, or the record an estimate repeats.
+    counterpart = await _overlapping(
+        db,
+        obs,
+        EVChargingSession.source_system == source,
+        EVChargingSession.is_source_record != obs.is_source_record,
+    )
+    if counterpart is not None:
         return counterpart, None, None
     matches = await find_matching_sessions(db, obs.device_id, start, obs.values.get("energy_kwh"))
     def first(wanted) -> int | None:
@@ -287,8 +300,14 @@ async def _same_charge(
     # two estimates that close are two short charges.
     if obs.is_source_record and (own_id := first(lambda other: other == source)) is not None:
         return await db.get(EVChargingSession, own_id), None, None
+    others = EVChargingSession.source_system.in_([s for s in INGESTED if s != source])
+    if (overlap := await _overlapping(db, obs, others)) is not None:
+        return None, overlap, None
+    # Start and energy only decide when one side has no end to compare.
     if (other_id := first(lambda other: other in INGESTED and other != source)) is not None:
-        return None, await db.get(EVChargingSession, other_id), None
+        near = await db.get(EVChargingSession, other_id)
+        if near is not None and None in (near.session_end_utc, obs.values.get("session_end_utc")):
+            return None, near, None
     return None, None, first(lambda other: other not in INGESTED)
 
 

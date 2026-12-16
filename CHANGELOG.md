@@ -41,6 +41,7 @@ For feature documentation, see the docs site at
 - Renaming or merging a location now updates the name shown on its charging sessions, and picking a location while editing a session shows that location's name
 - Error messages from saves, deletes and uploads now appear as a toast on every page
 - Saving a vehicle whose VIN or device ID already exists now shows an error instead of a success toast
+- A charge reported by both Home Assistant and FordConnect no longer shows up as two sessions when their energy figures differ
 - The Home Assistant status card now shows when data was last written instead of "Never"
 
 - Fixed location recording stopping after the first GPS reading on SQLite installs
