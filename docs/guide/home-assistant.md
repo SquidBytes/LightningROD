@@ -110,7 +110,7 @@ Ford's log entry includes:
 
 Sessions created from Home Assistant are tagged with a **HASS** data source badge on the sessions page.
 
-Duplicate detection keeps the same session from being recorded twice. Sessions are matched on start time, energy delivered, and source system.
+Duplicate detection keeps the same session from being recorded twice. A charge reported by both Home Assistant and FordConnect is one session when the times overlap. Sessions you entered or imported are matched on start time and energy delivered.
 
 ### Charge History (optional)
 
